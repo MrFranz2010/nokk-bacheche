@@ -1,7 +1,7 @@
 namespace nokkdesk
 
 priv fn sample_state() -> AppState {
-    let cfg = Config { url: "http://127.0.0.1:8765", api_key: "nokk_x", member: "Franz" }
+    let cfg = Config { url: "http://127.0.0.1:8765", api_key: "nokk_x", member: "Franz", theme: "blood" }
     let s = new_state(cfg)
     s.boards.push(BoardSummary { id: "b1", name: "Casa", creator: "Franz" })
     s.board_id = "b1"
@@ -17,97 +17,292 @@ priv fn root() -> ui.Id {
     ui.key("root")
 }
 
-test "main window renders top bar, sidebar and board columns" {
+priv fn content() -> ui.Id {
+    root().child("main").child("workspace").child("content")
+}
+
+test "main window renders top bar, sidebar, statusbar and the board view" {
     let s = sample_state()
+    s.screen = Screen.Boards
     let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
     scene.prefer(.Instant)
     let shell = ui.Window.headless(.Dark)
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
 
     let main = root().child("main")
-    let .Some(nav_rect) = scene.rect_of(main.child("topbar").child("nav-my")) else { assert false; return }
-    assert nav_rect.w > 20.0 && nav_rect.h > 10.0
+    let .Some(refresh_rect) = scene.rect_of(main.child("topbar").child("nav-refresh")) else { assert false; return }
+    assert refresh_rect.w > 20.0 && refresh_rect.h > 10.0
 
-    let .Some(sidebar_rect) = scene.rect_of(main.child("workspace").child("sidebar")) else { assert false; return }
-    assert std.f32.abs(sidebar_rect.w - 220.0) < 0.5
+    let nav = main.child("workspace").child("nav")
+    let .Some(nav_rect) = scene.rect_of(nav) else { assert false; return }
+    assert std.f32.abs(nav_rect.w - 190.0) < 0.5
+    let .Some(chat_btn) = scene.rect_of(nav.child("nav-chat")) else { assert false; return }
+    let .Some(cal_btn) = scene.rect_of(nav.child("nav-calendar")) else { assert false; return }
+    let .Some(task_btn) = scene.rect_of(nav.child("nav-tasks")) else { assert false; return }
+    let .Some(boards_btn) = scene.rect_of(nav.child("nav-boards")) else { assert false; return }
+    let .Some(settings_btn) = scene.rect_of(nav.child("nav-settings")) else { assert false; return }
+    assert chat_btn.w > 100.0 && cal_btn.w > 100.0 && task_btn.w > 100.0 && boards_btn.w > 100.0 && settings_btn.w > 100.0
 
-    let .Some(boards_btn) = scene.rect_of(main.child("workspace").child("sidebar").child("board-b1")) else { assert false; return }
-    assert boards_btn.w > 100.0
+    let row = content().child("boards-row")
+    let .Some(sidebar_rect) = scene.rect_of(row.child("sidebar")) else { assert false; return }
+    assert std.f32.abs(sidebar_rect.w - 200.0) < 0.5
+    let .Some(board_btn) = scene.rect_of(row.child("sidebar").child("board-list").child("board-b1")) else { assert false; return }
+    assert board_btn.w > 100.0
+    let .Some(nb_rect) = scene.rect_of(row.child("sidebar").child("new-board")) else { assert false; return }
+    assert nb_rect.w > 50.0
+    let .Some(nb_btn) = scene.rect_of(row.child("sidebar").child("new-board-btn")) else { assert false; return }
+    assert nb_btn.w > 50.0 && nb_btn.h > 10.0
 
-    let content = main.child("workspace").child("content")
-    let .Some(board_name) = scene.rect_of(content.child("board-head").child("board-name")) else { assert false; return }
+    let bm = row.child("board-main")
+    let .Some(sub_boards) = scene.rect_of(bm.child("subnav").child("sub-boards")) else { assert false; return }
+    let .Some(sub_my) = scene.rect_of(bm.child("subnav").child("sub-my")) else { assert false; return }
+    assert sub_boards.w > 30.0 && sub_my.w > 30.0
+    let .Some(board_name) = scene.rect_of(bm.child("board-head").child("board-name")) else { assert false; return }
     assert board_name.w > 10.0
+    let .Some(new_list_rect) = scene.rect_of(bm.child("board-newlist").child("new-list")) else { assert false; return }
+    assert new_list_rect.w > 100.0
 
-    let columns = content.child("columns")
+    let columns = bm.child("columns")
     let .Some(col0) = scene.rect_of(columns.index(0)) else { assert false; return }
     let .Some(col1) = scene.rect_of(columns.index(1)) else { assert false; return }
     assert col0.w > 150.0 && col1.w > 150.0
     assert std.f32.abs(col0.h - col1.h) < 0.5
+    let .Some(draft) = scene.rect_of(columns.index(0).child("add").child("draft")) else { assert false; return }
+    assert draft.w > 40.0
+    let .Some(add_btn) = scene.rect_of(columns.index(0).child("add").child("add-btn")) else { assert false; return }
+    assert add_btn.w > 20.0
 
     let .Some(status_rect) = scene.rect_of(main.child("statusbar")) else { assert false; return }
     assert status_rect.h > 10.0
 }
 
-test "the selected card shows the move buttons for the other lists" {
+test "the selected card shows the move buttons and the delete button" {
     let s = sample_state()
+    s.screen = Screen.Boards
     s.selected_card = "c1"
     let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
     scene.prefer(.Instant)
     let shell = ui.Window.headless(.Dark)
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
-    let col0 = root().child("main").child("workspace").child("content").child("columns").index(0)
+    let col0 = content().child("boards-row").child("board-main").child("columns").index(0)
     let cards = col0.child("cards")
-    // The scroll container holds the card column; find the "to-l2" target inside the tree.
-    let target = cards.child("card-c1").child("targets").child("to-l2")
-    let .Some(rect) = scene.rect_of(target) else { assert false; return }
+    let .Some(rect) = scene.rect_of(cards.child("card-c1").child("targets").child("to-l2")) else { assert false; return }
     assert rect.w > 40.0 && rect.h > 10.0
+    let .Some(del) = scene.rect_of(cards.child("card-c1").child("delete-card")) else { assert false; return }
+    assert del.w > 40.0
+}
+
+test "deleting a card asks for confirmation inside the card" {
+    let s = sample_state()
+    s.screen = Screen.Boards
+    s.selected_card = "c1"
+    s.confirm = "card:c1"
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let confirm = content().child("boards-row").child("board-main").child("columns").index(0).child("cards").child("card-c1").child("confirm")
+    let .Some(yes) = scene.rect_of(confirm.child("confirm-actions").child("confirm-yes")) else { assert false; return }
+    let .Some(no) = scene.rect_of(confirm.child("confirm-actions").child("confirm-no")) else { assert false; return }
+    assert yes.w > 40.0 && no.w > 20.0
 }
 
 test "my cards view renders the three columns" {
     let s = sample_state()
-    s.screen = Screen.MyCards
+    s.screen = Screen.Boards
+    s.my_view = true
     s.my_todo.push(Card { id: "c1", list_id: "l1", title: "Comprare il pane", list_name: .Some("Da fare") })
     s.my_overdue.push(Card { id: "c4", list_id: "l2", title: "Bolletta", due: .Some("2026-12-01"), list_name: .Some("Fatte") })
     let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
     scene.prefer(.Instant)
     let shell = ui.Window.headless(.Dark)
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
-    let content = root().child("main").child("workspace").child("content")
-    let .Some(head) = scene.rect_of(content.child("my-head").child("my-name")) else { assert false; return }
+    let bm = content().child("boards-row").child("board-main")
+    let .Some(head) = scene.rect_of(bm.child("my-head").child("my-name")) else { assert false; return }
     assert head.w > 50.0
-    let cols = content.child("my-columns")
+    let cols = bm.child("my-columns")
     let .Some(c0) = scene.rect_of(cols.index(0)) else { assert false; return }
     let .Some(c1) = scene.rect_of(cols.index(1)) else { assert false; return }
     let .Some(c2) = scene.rect_of(cols.index(2)) else { assert false; return }
     assert c0.w > 150.0 && c1.w > 150.0 && c2.w > 150.0
+    let .Some(meta) = scene.rect_of(cols.index(0).child("cards").child("card-c1").child("top").child("body").child("meta")) else { assert false; return }
+    assert meta.w > 20.0
 }
 
-test "settings dialog renders fields and save button over the window" {
+test "chat screen renders composer, messages and history" {
     let s = sample_state()
-    s.settings_open = true
-    s.settings_url = "http://127.0.0.1:8765"
-    s.settings_key = "nokk_x"
-    s.settings_member = "Franz"
+    s.screen = Screen.Chat
+    s.chat_input = "Ciao"
+    s.chat.push(ChatMessage { role: "user", content: "Ciao NOKK" })
+    s.chat.push(ChatMessage { role: "assistant", content: "Buongiorno Franz." })
+    s.jobs.push(JobSummary { id: "j1", status: "complete", provider: .Some("openrouter"), model: .Some("free") })
     let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
     scene.prefer(.Instant)
     let shell = ui.Window.headless(.Dark)
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
-    let panel = root().child("settings-layer").child("settings-panel")
-    let .Some(panel_rect) = scene.rect_of(panel) else { assert false; return }
-    assert std.f32.abs(panel_rect.w - 520.0) < 0.5
-    let .Some(save_rect) = scene.rect_of(panel.child("actions").child("save")) else { assert false; return }
-    assert save_rect.w > 20.0 && save_rect.h > 10.0
-    let .Some(url_rect) = scene.rect_of(panel.child("url")) else { assert false; return }
-    assert url_rect.w > 200.0
+    let chat = content().child("chat")
+    let main = chat.child("chat-main")
+    let .Some(title) = scene.rect_of(main.child("chat-head").child("chat-title")) else { assert false; return }
+    assert title.w > 30.0
+    let .Some(msg0) = scene.rect_of(main.child("chat-messages").child("msg-0")) else { assert false; return }
+    let .Some(msg1) = scene.rect_of(main.child("chat-messages").child("msg-1")) else { assert false; return }
+    assert msg0.w > 100.0 && msg1.w > 100.0
+    // Il messaggio più recente (msg-0 = ultimo della lista) sta in alto.
+    assert msg0.y < msg1.y
+    let .Some(input) = scene.rect_of(main.child("composer").child("chat-input")) else { assert false; return }
+    let .Some(send) = scene.rect_of(main.child("composer").child("chat-send")) else { assert false; return }
+    assert input.w > 100.0 && send.w > 20.0
+    let hist = chat.child("chat-history")
+    let hist_rect = scene.rect_of(hist)
+    let .Some(hr) = hist_rect else { assert false; return }
+    assert std.f32.abs(hr.w - 250.0) < 0.5
+    let .Some(job) = scene.rect_of(hist.child("hist-list").child("job-j1")) else { assert false; return }
+    assert job.w > 50.0
 }
 
-test "an empty workspace shows the hint and still renders" {
+test "chat screen shows the approval box when NOKK asks to run a command" {
+    let s = sample_state()
+    s.screen = Screen.Chat
+    s.chat_busy = true
+    s.chat_awaiting = true
+    s.chat_job_id = "j1"
+    s.chat_action_id = "a1"
+    s.chat_command = "dir"
+    s.chat_workspace = "C:\\nokk"
+    s.chat_partial = "Sto per eseguire il comando."
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let main = content().child("chat").child("chat-main")
+    let approval = main.child("chat-messages").child("approval")
+    let .Some(yes) = scene.rect_of(approval.child("approval-actions").child("approve-yes")) else { assert false; return }
+    let .Some(no) = scene.rect_of(approval.child("approval-actions").child("approve-no")) else { assert false; return }
+    assert yes.w > 30.0 && no.w > 30.0
+    let .Some(cancel) = scene.rect_of(main.child("chat-head").child("chat-cancel")) else { assert false; return }
+    assert cancel.w > 30.0
+    let .Some(live) = scene.rect_of(main.child("chat-messages").child("live")) else { assert false; return }
+    assert live.w > 100.0
+}
+
+test "calendar screen renders the form, the range buttons and the events" {
+    let s = sample_state()
+    s.screen = Screen.Calendar
+    s.events.push(CalendarEvent { id: "e1", title: "Dentista", start: "2026-12-30 10:00", end: .None, location: .Some("Via Roma"), all_day: false })
+    s.confirm = "event:e1"
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let cal = content().child("calendar")
+    let form = cal.child("cal-form")
+    let form_rect = scene.rect_of(form)
+    let .Some(fr) = form_rect else { assert false; return }
+    assert std.f32.abs(fr.w - 320.0) < 0.5
+    let .Some(title) = scene.rect_of(form.child("ev-title")) else { assert false; return }
+    let .Some(start) = scene.rect_of(form.child("ev-start")) else { assert false; return }
+    let .Some(save) = scene.rect_of(form.child("cal-form-actions").child("ev-save")) else { assert false; return }
+    assert title.w > 100.0 && start.w > 100.0 && save.w > 40.0
+    let list = cal.child("cal-list")
+    let .Some(r30) = scene.rect_of(list.child("cal-head").child("range-2")) else { assert false; return }
+    assert r30.w > 20.0
+    let event = list.child("cal-items").child("event-e1")
+    let .Some(edit) = scene.rect_of(event.child("actions").child("edit")) else { assert false; return }
+    assert edit.w > 30.0
+    let .Some(yes) = scene.rect_of(event.child("confirm").child("confirm-actions").child("confirm-yes")) else { assert false; return }
+    assert yes.w > 40.0
+}
+
+test "tasks screen renders the form, the priority buttons, the filters and the tasks" {
+    let s = sample_state()
+    s.screen = Screen.Tasks
+    s.tasks.push(TaskItem { id: "t1", title: "Pane", done: false, due: .Some("2026-12-31"), priority: 2 })
+    s.tasks.push(TaskItem { id: "t2", title: "Latte", done: true, due: .None, priority: 1 })
+    s.task_filter = 1
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let tasks = content().child("tasks")
+    let form = tasks.child("task-form")
+    let .Some(title) = scene.rect_of(form.child("task-title")) else { assert false; return }
+    let .Some(due) = scene.rect_of(form.child("task-due")) else { assert false; return }
+    let .Some(prio) = scene.rect_of(form.child("prio-row").child("prio-2")) else { assert false; return }
+    let .Some(save) = scene.rect_of(form.child("task-form-actions").child("task-save")) else { assert false; return }
+    assert title.w > 100.0 && due.w > 100.0 && prio.w > 20.0 && save.w > 40.0
+    let list = tasks.child("task-list")
+    let .Some(f2) = scene.rect_of(list.child("task-head").child("filter-2")) else { assert false; return }
+    assert f2.w > 20.0
+    // Con il filtro "Da fare" solo t1 è visibile.
+    let .Some(t1) = scene.rect_of(list.child("task-items").child("task-t1")) else { assert false; return }
+    assert t1.w > 100.0
+    assert scene.rect_of(list.child("task-items").child("task-t2")) == .None
+}
+
+test "settings screen renders connection, theme, memory and usage sections" {
+    let s = sample_state()
+    s.screen = Screen.Settings
+    s.settings_url = "http://127.0.0.1:8765"
+    s.settings_key = "nokk_x"
+    s.settings_member = "Franz"
+    s.memories.push("Preferisco la mattina")
+    s.usage = Usage { date: "2026-12-29", input: 10, output: 20, total: 30, requests: 2, budget: 1000 }
+    s.briefing = "Buongiorno Franz."
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let body = content().child("settings-scroll").child("settings-body")
+    let conn = body.child("settings-conn")
+    let .Some(url) = scene.rect_of(conn.child("url")) else { assert false; return }
+    let .Some(key) = scene.rect_of(conn.child("key")) else { assert false; return }
+    let .Some(save) = scene.rect_of(conn.child("actions").child("save")) else { assert false; return }
+    assert url.w > 200.0 && key.w > 200.0 && save.w > 20.0 && save.h > 10.0
+    let theme = body.child("settings-theme")
+    let .Some(tb) = scene.rect_of(theme.child("theme-row").child("theme-blood")) else { assert false; return }
+    let .Some(tn) = scene.rect_of(theme.child("theme-row").child("theme-nokk")) else { assert false; return }
+    assert tb.w > 50.0 && tn.w > 50.0
+    let mem = body.child("settings-memory")
+    let .Some(add) = scene.rect_of(mem.child("mem-add").child("memory-add-btn")) else { assert false; return }
+    assert add.w > 20.0
+}
+
+test "an empty boards workspace shows the hint and still renders" {
     let s = new_state(Config {})
+    s.screen = Screen.Boards
     let scene = ui.Scene.open<Msg>(256, 1240.0, 780.0)
     scene.prefer(.Instant)
     let shell = ui.Window.headless(.Dark)
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
-    let content = root().child("main").child("workspace").child("content")
-    let .Some(hint_rect) = scene.rect_of(content.child("hint")) else { assert false; return }
+    let bm = content().child("boards-row").child("board-main")
+    let .Some(hint_rect) = scene.rect_of(bm.child("hint")) else { assert false; return }
     assert hint_rect.w > 100.0
+}
+
+test "the chat history preview shows in the message list" {
+    let s = sample_state()
+    s.screen = Screen.Chat
+    s.preview_id = "j9"
+    s.preview_status = "complete"
+    s.preview_text = "Vecchia risposta."
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let msgs = content().child("chat").child("chat-main").child("chat-messages")
+    let .Some(prev) = scene.rect_of(msgs.child("preview")) else { assert false; return }
+    let .Some(close) = scene.rect_of(msgs.child("preview-close")) else { assert false; return }
+    assert prev.w > 100.0 && close.w > 30.0
+}
+
+test "the alternative NOKK theme still renders every screen" {
+    let s = sample_state()
+    s.config.theme = "nokk"
+    s.screen = Screen.Chat
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let .Some(input) = scene.rect_of(content().child("chat").child("chat-main").child("composer").child("chat-input")) else { assert false; return }
+    assert input.w > 100.0
 }

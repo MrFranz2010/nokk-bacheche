@@ -8,16 +8,45 @@ test "without_trailing_slashes removes every final slash" {
     assert without_trailing_slashes("///") == ""
 }
 
-test "Config.cleaned trims fields and fills the default URL" {
-    let c = Config { url: "  http://127.0.0.1:9999/  ", api_key: "  nokk_abc  ", member: "  Franz " }
+test "Config.cleaned trims fields, fills the default URL and normalizes the theme" {
+    let c = Config { url: "  http://127.0.0.1:9999/  ", api_key: "  nokk_abc  ", member: "  Franz ", theme: " NOKK " }
     let cleaned = c.cleaned()
     assert cleaned.url == "http://127.0.0.1:9999"
     assert cleaned.api_key == "nokk_abc"
     assert cleaned.member == "Franz"
+    assert cleaned.theme == "nokk"
 
-    let empty = Config { url: "   ", api_key: "", member: "" }.cleaned()
+    let empty = Config { url: "   ", api_key: "", member: "", theme: "sconosciuto" }.cleaned()
     assert empty.url == DEFAULT_URL
     assert empty.api_key == ""
+    assert empty.theme == "blood"
+}
+
+test "the default theme is Blood (rosso e nero)" {
+    let c = Config {}
+    assert c.theme == "blood"
+    assert normalize_theme("") == "blood"
+    assert normalize_theme("blood") == "blood"
+    assert normalize_theme("viola") == "blood"
+    assert normalize_theme("nokk") == "nokk"
+    assert normalize_theme("NOKK") == "nokk"
+    assert theme_label("blood") == "Blood (rosso e nero)"
+    assert theme_label("nokk") == "NOKK (viola)"
+    assert theme_label("altro") == "Blood (rosso e nero)"
+}
+
+test "the Blood palette differs from the NOKK palette and is the default" {
+    let blood = palette_for("blood")
+    let fallback = palette_for("qualsiasi")
+    let nokk = palette_for("nokk")
+    assert blood.bg == fallback.bg
+    assert blood.accent == fallback.accent
+    assert blood.bg != nokk.bg
+    assert blood.accent != nokk.accent
+    assert blood.bg != blood.panel
+    assert blood.panel != blood.panel_forte
+    assert blood.text != blood.text2
+    assert blood.accent != blood.accent_hover
 }
 
 test "Config.is_complete needs both URL and key" {
@@ -36,13 +65,14 @@ test "config_path_for puts the file next to the executable" {
 
 test "save and load round trip through the file system" {
     provide { std.sys.MemFs } {
-        let cfg = Config { url: "http://127.0.0.1:8765", api_key: "nokk_segreta", member: "Franz" }
+        let cfg = Config { url: "http://127.0.0.1:8765", api_key: "nokk_segreta", member: "Franz", theme: "nokk" }
         save("nokk-bacheche.json", cfg)?
         let back = load("nokk-bacheche.json")
         assert back == cfg
         let text = std.sys.Fs.read_text("nokk-bacheche.json")?
         assert text.contains("\"api_key\"")
         assert text.contains("nokk_segreta")
+        assert text.contains("\"theme\":\"nokk\"")
     }
 }
 
@@ -56,12 +86,13 @@ test "load falls back to defaults when the file is missing or broken" {
     }
 }
 
-test "load accepts a partial file and cleans it" {
+test "load accepts a partial file without theme and cleans it" {
     provide { std.sys.MemFs } {
         std.sys.write_text("parziale.json", r#"{"url":"http://10.0.0.5:8765///","api_key":"  nokk_x  "}"#)?
         let cfg = load("parziale.json")
         assert cfg.url == "http://10.0.0.5:8765"
         assert cfg.api_key == "nokk_x"
         assert cfg.member == ""
+        assert cfg.theme == "blood"
     }
 }

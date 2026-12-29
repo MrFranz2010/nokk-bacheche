@@ -1,0 +1,441 @@
+/// Schermate Calendario (eventi) e Task del planner di NOKK.
+namespace nokkdesk
+
+// ---------------------------------------------------------------------------
+// Calendario: disegno
+// ---------------------------------------------------------------------------
+
+fn calendar_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let editing = !s.event_form_id.is_empty()
+    v.row("calendar", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+        let form_st = st_panel(mut v, p)
+        v.col("cal-form", ui.Box { style: form_st, w: .Fixed { pt: 320.0 }, h: .Fill, gap: 6.0 }, |mut v| {
+            let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
+            if editing {
+                v.text("cal-form-title", "Modifica evento", title_st)
+            } else {
+                v.text("cal-form-title", "Nuovo evento", title_st)
+            }
+            form_field(mut v, p, "ev-title", "Titolo", "Es. Dentista", s.ev_title, |move t| Msg.EvTitle(move t))
+            form_field(mut v, p, "ev-start", "Inizio", "AAAA-MM-GG o AAAA-MM-GG HH:MM", s.ev_start, |move t| Msg.EvStart(move t))
+            form_field(mut v, p, "ev-end", "Fine (facoltativa)", "AAAA-MM-GG HH:MM", s.ev_end, |move t| Msg.EvEnd(move t))
+            form_field(mut v, p, "ev-location", "Luogo (facoltativo)", "Es. Via Roma 1", s.ev_location, |move t| Msg.EvLocation(move t))
+            if s.ev_all_day {
+                v.button_box("ev-allday", "Tutto il giorno: sì", .Hug, .Hug, st_nav(mut v, p, true), Msg.EvToggleAllDay)
+            } else {
+                v.button_box("ev-allday", "Tutto il giorno: no", .Hug, .Hug, st_nav(mut v, p, false), Msg.EvToggleAllDay)
+            }
+            v.row("cal-form-actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                v.button_box("ev-save", if editing { "Salva modifiche".clone() } else { "Salva evento".clone() }, .Hug, .Hug, st_primary(mut v, p), Msg.EventSave)
+                if editing {
+                    v.button_box("ev-cancel", "Annulla modifica", .Hug, .Hug, st_nav(mut v, p, false), Msg.EventNew)
+                }
+            })
+            let hint_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+            v.text_box("cal-form-hint", "Le date si scrivono come AAAA-MM-GG, per esempio 2026-12-29. Con l'ora: 2026-12-29 18:30.", .Fill, .Hug, hint_st)
+        })
+
+        let list_st = st_panel(mut v, p)
+        v.col("cal-list", ui.Box { style: list_st, w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+            v.row("cal-head", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
+                v.text("cal-title", "Calendario", title_st)
+                let cnt_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                v.text("cal-count", "${s.events.len()} eventi", cnt_st)
+                v.space()
+                v.button_box("range-0", "Oggi", .Hug, .Hug, st_small(mut v, p, s.event_range == 0), Msg.EvRange(0))
+                v.button_box("range-1", "7 giorni", .Hug, .Hug, st_small(mut v, p, s.event_range == 1), Msg.EvRange(1))
+                v.button_box("range-2", "30 giorni", .Hug, .Hug, st_small(mut v, p, s.event_range == 2), Msg.EvRange(2))
+                v.button_box("range-3", "Tutti", .Hug, .Hug, st_small(mut v, p, s.event_range == 3), Msg.EvRange(3))
+            })
+            v.scroll("cal-items", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }, |mut v| {
+                if s.events.is_empty() {
+                    let empty_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                    v.text_box("cal-empty", "Nessun evento in questo periodo. Compila il riquadro a sinistra e premi Salva evento.", .Fill, .Hug, empty_st)
+                }
+                for e in s.events {
+                    let box_st = v.style(ui.Style {
+                        bg: .Some(p.panel_forte)
+                        border_w: 1.0
+                        border: .Some(p.border)
+                        pad: ui.Insets.xy(9.0, 7.0)
+                        radius: 0.0
+                        corners: .Sharp
+                    })
+                    v.col("event-${e.id}", ui.Box { style: box_st, w: .Fill, gap: 4.0 }, |mut v| {
+                        let t_st = st_text(mut v, 13.5, ui.FACE_SEMIBOLD, p.text)
+                        v.text_box("title", short(e.title, 90u64), .Fill, .Hug, t_st)
+                        let w_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+                        v.text_box("when", event_when(e), .Fill, .Hug, w_st)
+                        v.row("actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                            v.button_box("edit", "Modifica", .Hug, .Hug, st_small(mut v, p, editing && s.event_form_id == e.id), Msg.EventEdit(e.id.clone()))
+                            v.button_box("del", "Elimina", .Hug, .Hug, st_small(mut v, p, false), Msg.Confirm("event:${e.id}"))
+                        })
+                        if s.confirm == "event:${e.id}" {
+                            confirm_row(mut v, p, "Eliminare questo evento? L'operazione non si può annullare.")
+                        }
+                    })
+                }
+            })
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Calendario: azioni
+// ---------------------------------------------------------------------------
+
+fn clear_event_form(mut s: AppState) {
+    s.event_form_id = ""
+    s.ev_title = ""
+    s.ev_start = ""
+    s.ev_end = ""
+    s.ev_location = ""
+    s.ev_all_day = false
+    s.confirm = ""
+}
+
+fn load_events(mut s: AppState) needs { http.Client, std.sys.Clock } {
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    let from: str = ""
+    let to: str = ""
+    if s.event_range != 3 {
+        let today = today_sso()
+        let days: i64 = match s.event_range {
+            0 => 0
+            1 => 6
+            _ => 29
+        }
+        from = today.clone()
+        to = add_days_sso(today, days)
+    }
+    let r = try list_events(s.config, from, to)
+    match r {
+        .Ok(es) => {
+            s.events = events_sorted(es)
+            set_ok(mut s, "Calendario aggiornato (${s.events.len()} eventi).")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn edit_event(mut s: AppState, event_id: str) {
+    for e in s.events {
+        if e.id == event_id {
+            s.event_form_id = e.id.clone()
+            s.ev_title = e.title.clone()
+            s.ev_start = e.start.clone()
+            s.ev_end = match e.end {
+                .Some(v) => v.clone()
+                .None => "".clone()
+            }
+            s.ev_location = match e.location {
+                .Some(v) => v.clone()
+                .None => "".clone()
+            }
+            s.ev_all_day = e.all_day
+            s.confirm = ""
+            set_ok(mut s, "Modifica l'evento e premi Salva modifiche.")
+            return
+        }
+    }
+    set_error(mut s, "Evento non trovato nell'elenco caricato. Premi Aggiorna.")
+}
+
+fn save_event_action(mut s: AppState) needs { http.Client, std.sys.Clock } {
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    let title = s.ev_title.trim()
+    let start = s.ev_start.trim()
+    if title.is_empty() {
+        set_error(mut s, "Scrivi il titolo dell'evento.")
+        return
+    }
+    if start.is_empty() {
+        set_error(mut s, "Scrivi la data di inizio dell'evento (AAAA-MM-GG o AAAA-MM-GG HH:MM).")
+        return
+    }
+    let end_t = s.ev_end.trim()
+    let loc_t = s.ev_location.trim()
+    let input = EventInput {
+        title: title.clone()
+        start: start.clone()
+        end: if end_t.is_empty() { Option<str>.None } else { Option<str>.Some(end_t.clone()) }
+        location: if loc_t.is_empty() { Option<str>.None } else { Option<str>.Some(loc_t.clone()) }
+        all_day: s.ev_all_day
+    }
+    if !s.event_form_id.is_empty() {
+        let id = s.event_form_id.clone()
+        let r = try update_event(s.config, id, input)
+        match r {
+            .Ok(_) => {
+                clear_event_form(mut s)
+                load_events(mut s)
+                if !s.status_error { set_ok(mut s, "Evento aggiornato.") }
+            }
+            .Err(e) => set_error(mut s, e.message())
+        }
+    } else {
+        let r = try create_event(s.config, input)
+        match r {
+            .Ok(_) => {
+                clear_event_form(mut s)
+                load_events(mut s)
+                if !s.status_error { set_ok(mut s, "Evento creato.") }
+            }
+            .Err(e) => set_error(mut s, e.message())
+        }
+    }
+}
+
+fn delete_event_action(mut s: AppState, event_id: str) needs { http.Client, std.sys.Clock } {
+    let r = try delete_event(s.config, event_id)
+    match r {
+        .Ok(_) => {
+            s.confirm = ""
+            if s.event_form_id == event_id { clear_event_form(mut s) }
+            load_events(mut s)
+            if !s.status_error { set_ok(mut s, "Evento eliminato.") }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Task: disegno
+// ---------------------------------------------------------------------------
+
+fn tasks_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let editing = !s.task_form_id.is_empty()
+    let visible = tasks_filtered(s.tasks, s.task_filter)
+    v.row("tasks", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+        let form_st = st_panel(mut v, p)
+        v.col("task-form", ui.Box { style: form_st, w: .Fixed { pt: 320.0 }, h: .Fill, gap: 6.0 }, |mut v| {
+            let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
+            if editing {
+                v.text("task-form-title", "Modifica task", title_st)
+            } else {
+                v.text("task-form-title", "Nuova task", title_st)
+            }
+            form_field(mut v, p, "task-title", "Titolo", "Es. Comprare il pane", s.task_title, |move t| Msg.TaskTitle(move t))
+            form_field(mut v, p, "task-due", "Scadenza (facoltativa)", "AAAA-MM-GG", s.task_due, |move t| Msg.TaskDue(move t))
+            let prio_lbl = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.text2)
+            v.text("prio-lbl", "Priorità", prio_lbl)
+            v.row("prio-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                v.button_box("prio-0", "Bassa", .Hug, .Hug, st_small(mut v, p, s.task_priority == 0), Msg.TaskPriority(0))
+                v.button_box("prio-1", "Media", .Hug, .Hug, st_small(mut v, p, s.task_priority == 1), Msg.TaskPriority(1))
+                v.button_box("prio-2", "Alta", .Hug, .Hug, st_small(mut v, p, s.task_priority == 2), Msg.TaskPriority(2))
+            })
+            v.row("task-form-actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                v.button_box("task-save", if editing { "Salva modifiche".clone() } else { "Salva task".clone() }, .Hug, .Hug, st_primary(mut v, p), Msg.TaskSave)
+                if editing {
+                    v.button_box("task-cancel", "Annulla modifica", .Hug, .Hug, st_nav(mut v, p, false), Msg.TaskNew)
+                }
+            })
+            let hint_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+            v.text_box("task-form-hint", "La scadenza è una data AAAA-MM-GG, per esempio 2026-12-31. Le task con priorità Alta conviene farle prima.", .Fill, .Hug, hint_st)
+        })
+
+        let list_st = st_panel(mut v, p)
+        v.col("task-list", ui.Box { style: list_st, w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+            v.row("task-head", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
+                v.text("task-head-title", "Task", title_st)
+                let cnt_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                v.text("task-count", "${visible.len()} di ${s.tasks.len()}", cnt_st)
+                v.space()
+                v.button_box("filter-0", "Tutte", .Hug, .Hug, st_small(mut v, p, s.task_filter == 0), Msg.TaskFilter(0))
+                v.button_box("filter-1", "Da fare", .Hug, .Hug, st_small(mut v, p, s.task_filter == 1), Msg.TaskFilter(1))
+                v.button_box("filter-2", "Fatte", .Hug, .Hug, st_small(mut v, p, s.task_filter == 2), Msg.TaskFilter(2))
+            })
+            v.scroll("task-items", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }, |mut v| {
+                if visible.is_empty() {
+                    let empty_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                    v.text_box("task-empty", "Nessuna task da mostrare. Scrivi il titolo a sinistra e premi Salva task.", .Fill, .Hug, empty_st)
+                }
+                for t in visible {
+                    let box_st = v.style(ui.Style {
+                        bg: .Some(p.panel_forte)
+                        border_w: 1.0
+                        border: .Some(if editing && s.task_form_id == t.id { p.accent } else { p.border })
+                        pad: ui.Insets.xy(9.0, 7.0)
+                        radius: 0.0
+                        corners: .Sharp
+                    })
+                    v.col("task-${t.id}", ui.Box { style: box_st, w: .Fill, gap: 4.0 }, |mut v| {
+                        v.row("top", ui.Box { w: .Fill, gap: 7.0, align: .Start }, |mut v| {
+                            let done_st = v.style(ui.Style {
+                                bg: .Some(if t.done { p.accent } else { ui.Color.clear() })
+                                hover_bg: .Some(if t.done { p.accent_hover } else { p.bar_active })
+                                pressed_bg: .Some(if t.done { p.accent_hover } else { p.bar_active })
+                                border_w: 1.0
+                                border: .Some(if t.done { p.accent } else { p.border_forte })
+                                color: .Some(if t.done { p.on_accent } else { p.text2 })
+                                pad: ui.Insets.xy(6.0, 3.0)
+                                radius: 0.0
+                                corners: .Sharp
+                                font: ui.Font.sized(10.5, ui.FACE_BOLD)
+                            })
+                            if t.done {
+                                v.button_box("done", "FATTA", .Hug, .Hug, done_st, Msg.TaskToggle(t.id.clone()))
+                            } else {
+                                v.button_box("done", "DA FARE", .Hug, .Hug, done_st, Msg.TaskToggle(t.id.clone()))
+                            }
+                            v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                                let tt_st = st_text(mut v, 13.5, ui.FACE_SEMIBOLD, if t.done { p.text2 } else { p.text })
+                                v.text_box("title", short(t.title, 90u64), .Fill, .Hug, tt_st)
+                                let meta_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+                                v.text_box("meta", task_meta(t), .Fill, .Hug, meta_st)
+                            })
+                            v.button_box("edit", "Modifica", .Hug, .Hug, st_small(mut v, p, false), Msg.TaskEdit(t.id.clone()))
+                            v.button_box("del", "Elimina", .Hug, .Hug, st_small(mut v, p, false), Msg.Confirm("task:${t.id}"))
+                        })
+                        if s.confirm == "task:${t.id}" {
+                            confirm_row(mut v, p, "Eliminare questa task? L'operazione non si può annullare.")
+                        }
+                    })
+                }
+            })
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Task: azioni
+// ---------------------------------------------------------------------------
+
+fn clear_task_form(mut s: AppState) {
+    s.task_form_id = ""
+    s.task_title = ""
+    s.task_due = ""
+    s.task_priority = 1
+    s.confirm = ""
+}
+
+fn load_tasks(mut s: AppState) needs { http.Client } {
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    let r = try list_tasks(s.config)
+    match r {
+        .Ok(ts) => {
+            s.tasks = ts
+            set_ok(mut s, "Task aggiornate (${s.tasks.len()}).")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn edit_task(mut s: AppState, task_id: str) {
+    for t in s.tasks {
+        if t.id == task_id {
+            s.task_form_id = t.id.clone()
+            s.task_title = t.title.clone()
+            s.task_due = match t.due {
+                .Some(v) => v.clone()
+                .None => "".clone()
+            }
+            s.task_priority = t.priority
+            s.confirm = ""
+            set_ok(mut s, "Modifica la task e premi Salva modifiche.")
+            return
+        }
+    }
+    set_error(mut s, "Task non trovata nell'elenco caricato. Premi Aggiorna.")
+}
+
+fn save_task_action(mut s: AppState) needs { http.Client } {
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    let title = s.task_title.trim()
+    if title.is_empty() {
+        set_error(mut s, "Scrivi il titolo della task.")
+        return
+    }
+    let due_t = s.task_due.trim()
+    let prio = s.task_priority
+    if !s.task_form_id.is_empty() {
+        let id = s.task_form_id.clone()
+        let done = false
+        for t in s.tasks {
+            if t.id == id { done = t.done }
+        }
+        let due: Option<str> = if due_t.is_empty() { Option<str>.None } else { Option<str>.Some(due_t.clone()) }
+        let r = try update_task(s.config, id, title.clone(), done, due, prio)
+        match r {
+            .Ok(_) => {
+                clear_task_form(mut s)
+                load_tasks(mut s)
+                if !s.status_error { set_ok(mut s, "Task aggiornata.") }
+            }
+            .Err(e) => set_error(mut s, e.message())
+        }
+    } else {
+        let due: Option<str> = if due_t.is_empty() { Option<str>.None } else { Option<str>.Some(due_t.clone()) }
+        let r = try create_task(s.config, title.clone(), due, prio)
+        match r {
+            .Ok(_) => {
+                clear_task_form(mut s)
+                load_tasks(mut s)
+                if !s.status_error { set_ok(mut s, "Task creata.") }
+            }
+            .Err(e) => set_error(mut s, e.message())
+        }
+    }
+}
+
+fn toggle_task_action(mut s: AppState, task_id: str) needs { http.Client } {
+    let found = false
+    let title: str = ""
+    let done = false
+    let due: Option<str> = .None
+    let prio: i64 = 1
+    for t in s.tasks {
+        if t.id == task_id {
+            found = true
+            title = t.title.clone()
+            done = t.done
+            due = t.due.clone()
+            prio = t.priority
+        }
+    }
+    if !found {
+        set_error(mut s, "Task non trovata nell'elenco caricato. Premi Aggiorna.")
+        return
+    }
+    let r = try update_task(s.config, task_id, title, !done, due, prio)
+    match r {
+        .Ok(_) => {
+            load_tasks(mut s)
+            if !s.status_error {
+                if done {
+                    set_ok(mut s, "Task riaperta.")
+                } else {
+                    set_ok(mut s, "Task segnata come fatta.")
+                }
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn delete_task_action(mut s: AppState, task_id: str) needs { http.Client } {
+    let r = try delete_task(s.config, task_id)
+    match r {
+        .Ok(_) => {
+            s.confirm = ""
+            if s.task_form_id == task_id { clear_task_form(mut s) }
+            load_tasks(mut s)
+            if !s.status_error { set_ok(mut s, "Task eliminata.") }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}

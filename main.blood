@@ -1,4 +1,4 @@
-/// Avvio dell'app desktop NOKK Bacheche (una finestra nativa, nessuna web view).
+/// Avvio dell'app desktop NOKK (una finestra nativa, nessuna web view).
 namespace nokkdesk
 
 pub fn main() -> u8 {
@@ -7,7 +7,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         provide { ui.WindowHost } {
             let state = start()
-            ui.app.run("NOKK Bacheche", 1240.0, 780.0, move state,
+            ui.app.run("NOKK", 1240.0, 780.0, move state,
                 |s, mut v| draw(s, mut v),
                 |mut s, move msg, mut cmds| handle(mut s, move msg, mut cmds))
         }

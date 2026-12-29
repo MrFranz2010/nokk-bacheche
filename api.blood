@@ -1,5 +1,10 @@
-/// Client HTTP per le rotte bacheche di NOKK (`/api/v1/boards/...` con `X-API-Key`).
+/// Client HTTP per le rotte `/api/v1` di NOKK: bacheche, chat, calendario, task, memoria,
+/// uso e briefing. Ogni richiesta usa l'intestazione `X-API-Key`.
 namespace nokkdesk
+
+// ---------------------------------------------------------------------------
+// Bacheche
+// ---------------------------------------------------------------------------
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct BoardSummary {
@@ -58,6 +63,11 @@ struct BoardBody {
 }
 
 @derive(std.Json)
+struct ListBody {
+    list: BoardList
+}
+
+@derive(std.Json)
 struct CardsBody {
     cards: Vec<Card>
 }
@@ -87,6 +97,190 @@ struct MoveCardBody {
     list_id: str
 }
 
+@derive(std.Json)
+struct CreateListBody {
+    name: str
+}
+
+@derive(std.Json)
+struct CreateBoardBody {
+    name: str
+    creator: str
+}
+
+@derive(std.Json)
+struct OkBody {
+    ok: bool = false
+}
+
+@derive(std.Json)
+struct EmptyBody {
+}
+
+// ---------------------------------------------------------------------------
+// Chat e cronologia
+// ---------------------------------------------------------------------------
+
+/// Un messaggio della conversazione nel formato accettato da `POST /chat`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ChatMessageJson {
+    pub role: str
+    pub content: str
+}
+
+@derive(std.Json)
+struct ChatSendBody {
+    messages: Vec<ChatMessageJson>
+    stream: bool
+}
+
+@derive(std.Json)
+struct ChatStart {
+    job_id: str = ""
+    job: str = ""
+}
+
+/// Azione che aspetta l'approvazione dell'utente (per esempio un comando).
+@derive(std.Json, std.Eq, std.Show)
+pub struct JobAction {
+    pub id: str = ""
+    pub command: str = ""
+    pub workspace: str = ""
+}
+
+/// Dettaglio di un job di chat (`GET /jobs/{id}`).
+@derive(std.Json, std.Eq, std.Show)
+pub struct Job {
+    pub status: str = ""
+    pub reply: str = ""
+    pub partial_reply: str = ""
+    pub error: Option<str> = .None
+    pub hint: Option<str> = .None
+    pub details: Option<str> = .None
+    pub action: Option<JobAction> = .None
+}
+
+/// Riga di cronologia (`GET /jobs`).
+@derive(std.Json, std.Eq, std.Show)
+pub struct JobSummary {
+    pub id: str = ""
+    pub status: str = ""
+    pub provider: Option<str> = .None
+    pub model: Option<str> = .None
+    pub error: Option<str> = .None
+}
+
+@derive(std.Json)
+struct JobsBody {
+    jobs: Vec<JobSummary>
+}
+
+@derive(std.Json)
+struct ApprovalBody {
+    action_id: str
+    approved: bool
+    source: str
+}
+
+// ---------------------------------------------------------------------------
+// Calendario, task, memoria, uso, briefing
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CalendarEvent {
+    pub id: str = ""
+    pub title: str = ""
+    pub start: str = ""
+    pub end: Option<str> = .None
+    pub location: Option<str> = .None
+    pub all_day: bool = false
+}
+
+/// Campi di un evento in scrittura (`POST` e `PATCH /calendar/events`).
+@derive(std.Json, std.Eq, std.Show)
+pub struct EventInput {
+    pub title: str
+    pub start: str
+    pub end: Option<str>
+    pub location: Option<str>
+    pub all_day: bool
+}
+
+@derive(std.Json)
+struct EventsBody {
+    events: Vec<CalendarEvent>
+}
+
+@derive(std.Json)
+struct EventBody {
+    event: CalendarEvent
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct TaskItem {
+    pub id: str = ""
+    pub title: str = ""
+    pub done: bool = false
+    pub due: Option<str> = .None
+    pub priority: i64 = 1
+    pub updated_at: i64 = 0
+}
+
+@derive(std.Json)
+struct TasksBody {
+    tasks: Vec<TaskItem>
+}
+
+@derive(std.Json)
+struct TaskCreateBody {
+    title: str
+    due: Option<str>
+    priority: i64
+}
+
+@derive(std.Json)
+struct TaskUpdateBody {
+    title: str
+    done: bool
+    due: Option<str>
+    priority: i64
+}
+
+@derive(std.Json)
+struct TaskReply {
+    task: TaskItem
+}
+
+@derive(std.Json)
+struct MemoriesBody {
+    memories: Vec<str>
+}
+
+@derive(std.Json)
+struct MemoryBody {
+    action: str
+    fact: str
+}
+
+@derive(std.Json)
+pub struct Usage {
+    pub date: str = ""
+    pub input: i64 = 0
+    pub output: i64 = 0
+    pub total: i64 = 0
+    pub requests: i64 = 0
+    pub budget: i64 = 0
+}
+
+@derive(std.Json)
+pub struct Briefing {
+    pub briefing: str = ""
+}
+
+// ---------------------------------------------------------------------------
+// Errori
+// ---------------------------------------------------------------------------
+
 /// Errori leggibili delle chiamate a NOKK.
 @derive(std.Eq, std.Show)
 pub enum ApiError {
@@ -106,11 +300,15 @@ pub fn ApiError.message(e: ApiError) -> str {
         ApiError.InvalidKey => "La chiave API contiene caratteri non validi. Ricopiala dalle impostazioni di NOKK."
         ApiError.Unreachable { detail } => "Server NOKK non raggiungibile. Controlla l'indirizzo e che il server sia acceso. ($detail)"
         ApiError.Unauthorized => "Chiave API non valida o senza permessi. Controlla la chiave nelle impostazioni."
-        ApiError.NotFound => "Elemento non trovato sul server. Aggiorna la bacheca."
+        ApiError.NotFound => "Elemento non trovato sul server. Aggiorna e riprova."
         ApiError.Server { status, message } => "Il server NOKK ha risposto con un errore ($status): $message"
         ApiError.BadResponse { detail } => "Risposta del server non valida: $detail"
     }
 }
+
+// ---------------------------------------------------------------------------
+// Trasporto
+// ---------------------------------------------------------------------------
 
 priv fn api_url(cfg: Config, path: str) -> str {
     "${cfg.url.trim()}/api/v1$path"
@@ -149,57 +347,216 @@ priv fn send<T: std.Json>(move req: http.ClientRequest) -> T needs { http.Client
     decode_reply<T>(resp)?
 }
 
+/// GET autenticato su `path` (dopo `/api/v1`).
+priv fn get_json<T: std.Json>(cfg: Config, path: str) -> T needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let req = authed(http.ClientRequest.get(api_url(cfg, path)), cfg)?
+    send(req)?
+}
+
+/// POST autenticato con corpo JSON già codificato.
+priv fn post_json<B: std.Json, T: std.Json>(cfg: Config, path: str, body: B) -> T needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let payload = std.json.encode<B>(body)
+    let base = http.ClientRequest.post(api_url(cfg, path)).with_json_body(payload)
+    let req = authed(base, cfg)?
+    send(req)?
+}
+
+/// PATCH autenticato con corpo JSON già codificato.
+priv fn patch_json<B: std.Json, T: std.Json>(cfg: Config, path: str, body: B) -> T needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let payload = std.json.encode<B>(body)
+    let base = http.ClientRequest.patch(api_url(cfg, path)).with_json_body(payload)
+    let req = authed(base, cfg)?
+    send(req)?
+}
+
+/// DELETE autenticato su `path`.
+priv fn delete_json<T: std.Json>(cfg: Config, path: str) -> T needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let base = http.ClientRequest.delete(api_url(cfg, path))
+    let req = authed(base, cfg)?
+    send(req)?
+}
+
+// ---------------------------------------------------------------------------
+// Bacheche: chiamate
+// ---------------------------------------------------------------------------
+
 /// GET /api/v1/boards: elenco delle bacheche (serve la chiave API dell'amministratore del server).
 pub fn list_boards(cfg: Config) -> Vec<BoardSummary> needs { http.Client } fails { ApiError } {
-    if !cfg.is_complete() { fail ApiError.MissingConfig }
-    let req = authed(http.ClientRequest.get(api_url(cfg, "/boards")), cfg)?
-    let body: BoardsBody = send(req)?
+    let body: BoardsBody = get_json(cfg, "/boards")?
     body.boards
 }
 
 /// GET /api/v1/boards/{id}: dettaglio della bacheca (liste, card, membri).
 pub fn get_board(cfg: Config, board_id: str) -> Board needs { http.Client } fails { ApiError } {
-    if !cfg.is_complete() { fail ApiError.MissingConfig }
-    let req = authed(http.ClientRequest.get(api_url(cfg, "/boards/$board_id")), cfg)?
-    let body: BoardBody = send(req)?
+    let body: BoardBody = get_json(cfg, "/boards/$board_id")?
     body.board
+}
+
+/// POST /api/v1/boards: crea una bacheca.
+pub fn create_board(cfg: Config, name: str, creator: str) -> Board needs { http.Client } fails { ApiError } {
+    let body: BoardBody = post_json(cfg, "/boards", CreateBoardBody { name: name.clone(), creator: creator.clone() })?
+    body.board
+}
+
+/// POST /api/v1/boards/{id}/lists: crea una lista nella bacheca (serve un amministratore).
+pub fn create_list(cfg: Config, board_id: str, name: str) -> BoardList needs { http.Client } fails { ApiError } {
+    let body: ListBody = post_json(cfg, "/boards/$board_id/lists", CreateListBody { name: name.clone() })?
+    body.list
 }
 
 /// GET /api/v1/boards/{id}/my-cards?member=...&view=todo|today|overdue
 pub fn my_cards(cfg: Config, board_id: str, member: str, view: str) -> Vec<Card> needs { http.Client } fails { ApiError } {
-    if !cfg.is_complete() { fail ApiError.MissingConfig }
     let encoded: str = ""
     std.url.encode_component(mut encoded, member)
     let path = "/boards/$board_id/my-cards?member=$encoded&view=$view"
-    let req = authed(http.ClientRequest.get(api_url(cfg, path)), cfg)?
-    let body: CardsBody = send(req)?
+    let body: CardsBody = get_json(cfg, path)?
     body.cards
 }
 
 /// POST /api/v1/lists/{id}/cards: crea una card nella lista.
 pub fn create_card(cfg: Config, list_id: str, title: str) -> Card needs { http.Client } fails { ApiError } {
-    if !cfg.is_complete() { fail ApiError.MissingConfig }
-    let payload = std.json.encode<CreateCardBody>(CreateCardBody { title: title.clone() })
-    let base = http.ClientRequest.post(api_url(cfg, "/lists/$list_id/cards")).with_json_body(payload)
-    let req = authed(base, cfg)?
-    let body: CardBody = send(req)?
+    let body: CardBody = post_json(cfg, "/lists/$list_id/cards", CreateCardBody { title: title.clone() })?
     body.card
 }
 
 /// PATCH /api/v1/cards/{id}: segna la card come fatta o da fare.
 pub fn set_card_done(cfg: Config, card_id: str, done: bool) -> () needs { http.Client } fails { ApiError } {
-    if !cfg.is_complete() { fail ApiError.MissingConfig }
-    let payload = std.json.encode<SetDoneBody>(SetDoneBody { done })
-    let base = http.ClientRequest.patch(api_url(cfg, "/cards/$card_id")).with_json_body(payload)
-    let req = authed(base, cfg)?
-    let _body: CardBody = send(req)?
+    let _body: CardBody = patch_json(cfg, "/cards/$card_id", SetDoneBody { done })?
 }
 
 /// POST /api/v1/cards/{id}/move: sposta la card in un'altra lista.
 pub fn move_card(cfg: Config, card_id: str, list_id: str) -> () needs { http.Client } fails { ApiError } {
-    if !cfg.is_complete() { fail ApiError.MissingConfig }
-    let payload = std.json.encode<MoveCardBody>(MoveCardBody { list_id: list_id.clone() })
-    let base = http.ClientRequest.post(api_url(cfg, "/cards/$card_id/move")).with_json_body(payload)
-    let req = authed(base, cfg)?
-    let _body: CardBody = send(req)?
+    let _body: CardBody = post_json(cfg, "/cards/$card_id/move", MoveCardBody { list_id: list_id.clone() })?
+}
+
+/// DELETE /api/v1/cards/{id}: elimina una card.
+pub fn delete_card(cfg: Config, card_id: str) -> () needs { http.Client } fails { ApiError } {
+    let _body: OkBody = delete_json(cfg, "/cards/$card_id")?
+}
+
+// ---------------------------------------------------------------------------
+// Chat: chiamate
+// ---------------------------------------------------------------------------
+
+/// POST /api/v1/chat: avvia una richiesta e restituisce l'identificativo del job.
+/// Il server risponde 202 con `{"job_id": "..."}` (versioni vecchie: `{"job": "..."}`).
+pub fn start_chat(cfg: Config, messages: Vec<ChatMessageJson>) -> str needs { http.Client } fails { ApiError } {
+    let body: ChatStart = post_json(cfg, "/chat", ChatSendBody { messages: messages.clone(), stream: true })?
+    if !body.job_id.is_empty() { return body.job_id }
+    body.job
+}
+
+/// GET /api/v1/jobs/{id}: stato, testo parziale (streaming) e risposta finale del job.
+pub fn get_job(cfg: Config, job_id: str) -> Job needs { http.Client } fails { ApiError } {
+    let body: Job = get_json(cfg, "/jobs/$job_id")?
+    body
+}
+
+/// GET /api/v1/jobs: cronologia delle chat recenti.
+pub fn list_jobs(cfg: Config) -> Vec<JobSummary> needs { http.Client } fails { ApiError } {
+    let body: JobsBody = get_json(cfg, "/jobs")?
+    body.jobs
+}
+
+/// POST /api/v1/jobs/{id}/approval: approva o rifiuta l'azione in attesa.
+pub fn approve_job(cfg: Config, job_id: str, action_id: str, approved: bool) -> () needs { http.Client } fails { ApiError } {
+    let _body: OkBody = post_json(cfg, "/jobs/$job_id/approval", ApprovalBody { action_id: action_id.clone(), approved, source: "cli" })?
+}
+
+/// POST /api/v1/jobs/{id}/cancel: annulla una chat in corso.
+pub fn cancel_job(cfg: Config, job_id: str) -> () needs { http.Client } fails { ApiError } {
+    let _body: OkBody = post_json(cfg, "/jobs/$job_id/cancel", EmptyBody {})?
+}
+
+// ---------------------------------------------------------------------------
+// Calendario: chiamate
+// ---------------------------------------------------------------------------
+
+/// GET /api/v1/calendar/events?from=YYYY-MM-DD&to=YYYY-MM-DD (from/to vuoti = tutti).
+pub fn list_events(cfg: Config, from: str, to: str) -> Vec<CalendarEvent> needs { http.Client } fails { ApiError } {
+    let path = if from.is_empty() || to.is_empty() { "/calendar/events".clone() } else { "/calendar/events?from=$from&to=$to" }
+    let body: EventsBody = get_json(cfg, path)?
+    body.events
+}
+
+/// POST /api/v1/calendar/events: crea un evento.
+pub fn create_event(cfg: Config, ev: EventInput) -> CalendarEvent needs { http.Client } fails { ApiError } {
+    let body: EventBody = post_json(cfg, "/calendar/events", ev)?
+    body.event
+}
+
+/// PATCH /api/v1/calendar/events/{id}: aggiorna un evento.
+pub fn update_event(cfg: Config, event_id: str, ev: EventInput) -> CalendarEvent needs { http.Client } fails { ApiError } {
+    let body: CalendarEvent = patch_json(cfg, "/calendar/events/$event_id", ev)?
+    body
+}
+
+/// DELETE /api/v1/calendar/events/{id}: elimina un evento.
+pub fn delete_event(cfg: Config, event_id: str) -> () needs { http.Client } fails { ApiError } {
+    let _body: OkBody = delete_json(cfg, "/calendar/events/$event_id")?
+}
+
+// ---------------------------------------------------------------------------
+// Task: chiamate
+// ---------------------------------------------------------------------------
+
+/// GET /api/v1/tasks: elenco delle task.
+pub fn list_tasks(cfg: Config) -> Vec<TaskItem> needs { http.Client } fails { ApiError } {
+    let body: TasksBody = get_json(cfg, "/tasks")?
+    body.tasks
+}
+
+/// POST /api/v1/tasks: crea una task.
+pub fn create_task(cfg: Config, title: str, due: Option<str>, priority: i64) -> TaskItem needs { http.Client } fails { ApiError } {
+    let body: TaskReply = post_json(cfg, "/tasks", TaskCreateBody { title: title.clone(), due: due.clone(), priority })?
+    body.task
+}
+
+/// PATCH /api/v1/tasks/{id}: aggiorna una task.
+pub fn update_task(cfg: Config, task_id: str, title: str, done: bool, due: Option<str>, priority: i64) -> TaskItem needs { http.Client } fails { ApiError } {
+    let body: TaskItem = patch_json(cfg, "/tasks/$task_id", TaskUpdateBody { title: title.clone(), done, due: due.clone(), priority })?
+    body
+}
+
+/// DELETE /api/v1/tasks/{id}: elimina una task.
+pub fn delete_task(cfg: Config, task_id: str) -> () needs { http.Client } fails { ApiError } {
+    let _body: OkBody = delete_json(cfg, "/tasks/$task_id")?
+}
+
+// ---------------------------------------------------------------------------
+// Memoria, uso, briefing
+// ---------------------------------------------------------------------------
+
+/// GET /api/v1/memory: fatti personali salvati.
+pub fn list_memory(cfg: Config) -> Vec<str> needs { http.Client } fails { ApiError } {
+    let body: MemoriesBody = get_json(cfg, "/memory")?
+    body.memories
+}
+
+/// POST /api/v1/memory con action "add": salva un fatto e restituisce l'elenco aggiornato.
+pub fn add_memory(cfg: Config, fact: str) -> Vec<str> needs { http.Client } fails { ApiError } {
+    let body: MemoriesBody = post_json(cfg, "/memory", MemoryBody { action: "add".clone(), fact: fact.clone() })?
+    body.memories
+}
+
+/// POST /api/v1/memory con action "forget": dimentica un fatto e restituisce l'elenco aggiornato.
+pub fn forget_memory(cfg: Config, fact: str) -> Vec<str> needs { http.Client } fails { ApiError } {
+    let body: MemoriesBody = post_json(cfg, "/memory", MemoryBody { action: "forget".clone(), fact: fact.clone() })?
+    body.memories
+}
+
+/// GET /api/v1/usage: token consumati oggi.
+pub fn get_usage(cfg: Config) -> Usage needs { http.Client } fails { ApiError } {
+    let body: Usage = get_json(cfg, "/usage")?
+    body
+}
+
+/// GET /api/v1/briefing: testo del briefing di oggi.
+pub fn get_briefing(cfg: Config) -> str needs { http.Client } fails { ApiError } {
+    let body: Briefing = get_json(cfg, "/briefing")?
+    body.briefing
 }

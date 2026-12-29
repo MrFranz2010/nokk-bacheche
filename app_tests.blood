@@ -4,6 +4,8 @@ priv const F_BOARDS: str = r#"{"boards":[{"id":"b1","name":"Casa","creator":"Fra
 
 priv const F_BOARD: str = r##"{"board":{"id":"b1","name":"Casa","creator":"Franz","members":[{"id":"m1","name":"Franz","role":"admin"}],"lists":[{"id":"l2","name":"Fatte","position":1},{"id":"l1","name":"Da fare","position":0}],"cards":[{"id":"c1","list_id":"l1","title":"Comprare il pane","description":"","position":0,"label":null,"color":null,"due":null,"assignee":"Franz","done":false,"checklist":[],"comments":[],"attachments":[]},{"id":"c2","list_id":"l1","title":"Latte","description":"","position":1,"label":null,"color":null,"due":null,"assignee":null,"done":true,"checklist":[],"comments":[],"attachments":[]}]}}"##
 
+priv const F_BOARD_B2: str = r##"{"board":{"id":"b2","name":"Nuova","creator":"Franz","members":[],"lists":[],"cards":[]}}"##
+
 priv const F_CREATED: str = r#"{"message":"Card creata.","card":{"id":"c9","list_id":"l1","title":"Pane","description":"","position":2,"label":null,"color":null,"due":null,"assignee":null,"done":false}}"#
 
 priv const F_DONE: str = r#"{"message":"Card aggiornata.","card":{"id":"c1","list_id":"l1","title":"Comprare il pane","description":"","position":0,"label":null,"color":null,"due":null,"assignee":"Franz","done":true}}"#
@@ -11,10 +13,10 @@ priv const F_DONE: str = r#"{"message":"Card aggiornata.","card":{"id":"c1","lis
 priv const F_MOVED: str = r#"{"message":"Card spostata.","card":{"id":"c1","list_id":"l2","title":"Comprare il pane","description":"","position":0,"label":null,"color":null,"due":null,"assignee":"Franz","done":false}}"#
 
 priv fn t_config() -> Config {
-    Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "Franz" }
+    Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "Franz", theme: "blood" }
 }
 
-priv fn stub_routes() needs { http.ClientStubCtrl } {
+priv fn stub_board_routes() needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.on_get("/api/v1/boards", 200, F_BOARDS)
     http.ClientStubCtrl.on_get("/api/v1/boards/b1", 200, F_BOARD)
     http.ClientStubCtrl.on_post("/api/v1/lists/l1/cards", 200, F_CREATED)
@@ -30,14 +32,23 @@ priv fn request_with(method: http.Method, url: str) -> Option<http.ClientRequest
     .None
 }
 
-test "board flow: refresh, create, complete, move, my cards, server error" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test } {
-        stub_routes()
+priv fn app_body_of(r: http.ClientRequest) -> str {
+    match r.body {
+        http.ClientBody.Json { data } => data.clone()
+        http.ClientBody.Empty => ""
+        _ => ""
+    }
+}
+
+test "board flow: refresh, create, complete, move, delete card, my cards, server error" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        stub_board_routes()
         let s = new_state(t_config())
 
-        // Caricamento iniziale: elenco bacheche e apertura automatica della prima.
-        handle(mut s, Msg.Refresh, mut ui.Cmds.new<Msg>())
+        // Elenco bacheche e apertura automatica della prima.
+        handle(mut s, Msg.ShowBoards, mut ui.Cmds.new<Msg>())
         assert !s.status_error
+        assert s.screen is .Boards
         assert s.boards.len() == 1u64
         assert s.board_id == "b1"
         assert s.board_name == "Casa"
@@ -53,7 +64,7 @@ test "board flow: refresh, create, complete, move, my cards, server error" {
         assert s.status.contains("aggiunta")
         assert (s.drafts.lookup("l1") ?? "") == ""
         let .Some(post) = request_with(http.Method.Post, "http://127.0.0.1:8765/api/v1/lists/l1/cards") else { assert false; return }
-        assert post.body == http.ClientBody.Json { data: "{\"title\":\"Pane\"}" }
+        assert app_body_of(post) == "{\"title\":\"Pane\"}"
 
         // Card vuota: errore chiaro, nessuna chiamata.
         handle(mut s, Msg.SetDraft { list_id: "l1", text: "   " }, mut ui.Cmds.new<Msg>())
@@ -67,7 +78,7 @@ test "board flow: refresh, create, complete, move, my cards, server error" {
         handle(mut s, Msg.ToggleCard("c1"), mut ui.Cmds.new<Msg>())
         assert !s.status_error
         let .Some(patch) = request_with(http.Method.Patch, "http://127.0.0.1:8765/api/v1/cards/c1") else { assert false; return }
-        assert patch.body == http.ClientBody.Json { data: "{\"done\":true}" }
+        assert app_body_of(patch) == "{\"done\":true}"
 
         // Sposta la card c1 nella lista "l2" (Fatte).
         handle(mut s, Msg.SelectCard("c1"), mut ui.Cmds.new<Msg>())
@@ -77,15 +88,51 @@ test "board flow: refresh, create, complete, move, my cards, server error" {
         assert s.status.contains("Fatte")
         assert s.selected_card == ""
         let .Some(mv) = request_with(http.Method.Post, "http://127.0.0.1:8765/api/v1/cards/c1/move") else { assert false; return }
-        assert mv.body == http.ClientBody.Json { data: "{\"list_id\":\"l2\"}" }
+        assert app_body_of(mv) == "{\"list_id\":\"l2\"}"
+
+        // Elimina la card c1: prima conferma, poi DELETE.
+        http.ClientStubCtrl.on(http.Method.Delete, .Target { target: "/api/v1/cards/c1".clone() }, 200, r#"{"ok":true}"#)
+        handle(mut s, Msg.SelectCard("c1"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.Confirm("card:c1"), mut ui.Cmds.new<Msg>())
+        assert s.confirm == "card:c1"
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert s.confirm == ""
+        assert s.selected_card == ""
+        assert !s.status_error
+        assert s.status.contains("eliminata")
+        let .Some(del) = request_with(http.Method.Delete, "http://127.0.0.1:8765/api/v1/cards/c1") else { assert false; return }
+        assert del.url == "http://127.0.0.1:8765/api/v1/cards/c1"
+
+        // Crea una lista nella bacheca.
+        http.ClientStubCtrl.on_post("/api/v1/boards/b1/lists", 200, r#"{"message":"Lista creata.","list":{"id":"l9","name":"Idee","position":2}}"#)
+        handle(mut s, Msg.NewListName("Idee"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.CreateList, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("creata")
+        assert s.new_list == ""
+        let .Some(cl) = request_with(http.Method.Post, "http://127.0.0.1:8765/api/v1/boards/b1/lists") else { assert false; return }
+        assert app_body_of(cl) == "{\"name\":\"Idee\"}"
+
+        // Crea una bacheca e la apre.
+        http.ClientStubCtrl.on_post("/api/v1/boards", 200, r##"{"message":"Bacheca creata.","board":{"id":"b2","name":"Nuova","creator":"Franz"},"token":"t","invite_code":"i"}"##)
+        http.ClientStubCtrl.on_get("/api/v1/boards/b2", 200, F_BOARD_B2)
+        handle(mut s, Msg.NewBoardName("Nuova"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.CreateBoard, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("creata")
+        assert s.board_id == "b2"
+        assert s.board_name == "Nuova"
 
         // Vista "Le mie card": tre viste del server.
         http.ClientStubCtrl.clear_routes()
-        http.ClientStubCtrl.on(http.Method.Get, .Target { target: "/api/v1/boards/b1/my-cards?member=Franz&view=todo" }, 200, r#"{"cards":[{"id":"c1","list_id":"l1","title":"Comprare il pane","description":"","position":0,"label":null,"color":null,"due":null,"assignee":"Franz","done":false,"list_name":"Da fare"}],"view":"todo","member":"Franz"}"#)
-        http.ClientStubCtrl.on(http.Method.Get, .Target { target: "/api/v1/boards/b1/my-cards?member=Franz&view=today" }, 200, r#"{"cards":[{"id":"c3","list_id":"l1","title":"Latte","description":"","position":1,"label":null,"color":null,"due":"2026-12-29","assignee":"Franz","done":false,"list_name":"Da fare"}],"view":"today","member":"Franz"}"#)
-        http.ClientStubCtrl.on(http.Method.Get, .Target { target: "/api/v1/boards/b1/my-cards?member=Franz&view=overdue" }, 200, r#"{"cards":[{"id":"c4","list_id":"l2","title":"Bolletta","description":"","position":0,"label":null,"color":null,"due":"2026-12-01","assignee":"Franz","done":false,"list_name":"Fatte"}],"view":"overdue","member":"Franz"}"#)
+        stub_board_routes()
+        http.ClientStubCtrl.on(http.Method.Get, .Target { target: "/api/v1/boards/b1/my-cards?member=Franz&view=todo".clone() }, 200, r#"{"cards":[{"id":"c1","list_id":"l1","title":"Comprare il pane","description":"","position":0,"label":null,"color":null,"due":null,"assignee":"Franz","done":false,"list_name":"Da fare"}],"view":"todo","member":"Franz"}"#)
+        http.ClientStubCtrl.on(http.Method.Get, .Target { target: "/api/v1/boards/b1/my-cards?member=Franz&view=today".clone() }, 200, r#"{"cards":[{"id":"c3","list_id":"l1","title":"Latte","description":"","position":1,"label":null,"color":null,"due":"2026-12-29","assignee":"Franz","done":false,"list_name":"Da fare"}],"view":"today","member":"Franz"}"#)
+        http.ClientStubCtrl.on(http.Method.Get, .Target { target: "/api/v1/boards/b1/my-cards?member=Franz&view=overdue".clone() }, 200, r#"{"cards":[{"id":"c4","list_id":"l2","title":"Bolletta","description":"","position":0,"label":null,"color":null,"due":"2026-12-01","assignee":"Franz","done":false,"list_name":"Fatte"}],"view":"overdue","member":"Franz"}"#)
+        handle(mut s, Msg.OpenBoard("b1"), mut ui.Cmds.new<Msg>())
         handle(mut s, Msg.ShowMyCards, mut ui.Cmds.new<Msg>())
-        assert s.screen is .MyCards
+        assert s.screen is .Boards
+        assert s.my_view
         assert !s.status_error
         assert s.my_todo.len() == 1u64
         assert s.my_today.len() == 1u64
@@ -96,7 +143,7 @@ test "board flow: refresh, create, complete, move, my cards, server error" {
         // Errore del server: messaggio chiaro, l'app resta aperta e i dati restano.
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.on_get("/api/v1/boards", 500, r#"{"error":"Errore interno del server."}"#)
-        handle(mut s, Msg.Refresh, mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ShowBoards, mut ui.Cmds.new<Msg>())
         assert s.status_error
         assert s.status.contains("Errore interno del server.")
         assert s.boards.len() == 1u64
@@ -105,82 +152,450 @@ test "board flow: refresh, create, complete, move, my cards, server error" {
     }
 }
 
-test "server down: the app shows an Italian error and keeps the loaded board" {
+test "server down: the app shows an Italian error and keeps working" {
     let down = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Err {
-        kind: http.RequestError.Connect { detail: "connessione rifiutata" },
+        kind: http.RequestError.Connect { detail: "connessione rifiutata".clone() },
     })
-    provide { http.Client.Stub(move down), std.sys.MemFs, std.sys.Env.Test } {
+    provide { http.Client.Stub(move down), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
         let s = new_state(t_config())
-        handle(mut s, Msg.Refresh, mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ShowTasks, mut ui.Cmds.new<Msg>())
         assert s.status_error
         assert s.status.contains("non raggiungibile")
-        assert s.boards.is_empty()
-        // L'app risponde ancora ai messaggi successivi.
-        handle(mut s, Msg.OpenSettings, mut ui.Cmds.new<Msg>())
-        assert s.settings_open
-    }
-}
-
-test "my cards without a member name explains what to do" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test } {
-        let cfg = Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "" }
-        let s = new_state(cfg)
-        s.board_id = "b1"
-        s.screen = Screen.MyCards
-        handle(mut s, Msg.Refresh, mut ui.Cmds.new<Msg>())
-        // Refresh fallisce perché manca la rotta; la vista "Le mie card" deve comunque spiegare.
-        http.ClientStubCtrl.clear_routes()
-        handle(mut s, Msg.ShowMyCards, mut ui.Cmds.new<Msg>())
+        assert s.tasks.is_empty()
+        handle(mut s, Msg.ShowChat, mut ui.Cmds.new<Msg>())
+        assert s.screen is .Chat
         assert s.status_error
-        assert s.status.contains("nome")
     }
 }
 
-test "settings: first start opens the dialog, save writes the file and reloads boards" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test } {
-        stub_routes()
-        let first = start()
-        assert first.settings_open
-        assert first.status_error
-        assert first.boards.is_empty()
+test "chat: send, streaming partial, approval, complete, history preview, new chat" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = new_state(t_config())
 
+        // Messaggio vuoto: errore, nessuna chiamata.
+        handle(mut s, Msg.ChatSend, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("Scrivi un messaggio")
+        assert http.ClientStubCtrl.requests().len() == 0u64
+
+        // Invio: POST /chat, il job parte.
+        http.ClientStubCtrl.on_post("/api/v1/chat", 202, r#"{"job_id":"j1"}"#)
+        handle(mut s, Msg.ChatInput("Ciao NOKK"), mut ui.Cmds.new<Msg>())
+        assert s.chat_input == "Ciao NOKK"
+        handle(mut s, Msg.ChatSend, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.chat_busy
+        assert s.chat_job_id == "j1"
+        assert s.chat_input == ""
+        assert s.chat.len() == 1u64
+        assert s.chat[0u64].role == "user"
+        assert s.chat[0u64].content == "Ciao NOKK"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1u64
+        assert seen[0u64].url == "http://127.0.0.1:8765/api/v1/chat"
+        let sent = app_body_of(seen[0u64])
+        assert sent.contains("\"messages\":[{\"role\":\"user\",\"content\":\"Ciao NOKK\"}]")
+        assert sent.contains("\"stream\":true")
+
+        // Secondo invio mentre risponde: rifiutato.
+        handle(mut s, Msg.ChatInput("Ancora"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ChatSend, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("ancora rispondendo")
+        assert s.chat.len() == 1u64
+
+        // Poll: testo parziale in arrivo (streaming).
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v1/jobs/j1", 200, r#"{"status":"running","partial_reply":"Sto scriv"}"#)
+        handle(mut s, Msg.ChatPoll, mut ui.Cmds.new<Msg>())
+        assert s.chat_busy
+        assert s.chat_partial == "Sto scriv"
+        assert s.chat_status == "running"
+        assert s.chat.len() == 1u64
+
+        // Poll: il server chiede di approvare un comando.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v1/jobs/j1", 200, r##"{"status":"awaiting_approval","partial_reply":"Sto scrivendo","action":{"id":"a1","command":"dir","workspace":"C:\\nokk"}}"##)
+        handle(mut s, Msg.ChatPoll, mut ui.Cmds.new<Msg>())
+        assert s.chat_busy
+        assert s.chat_awaiting
+        assert s.chat_action_id == "a1"
+        assert s.chat_command == "dir"
+        assert s.chat_workspace == "C:\\nokk"
+
+        // Approvazione.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/v1/jobs/j1/approval", 200, r#"{"ok":true}"#)
+        handle(mut s, Msg.ChatApprove(true), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert !s.chat_awaiting
+        assert s.chat_action_id == ""
+        assert s.status.contains("approvata")
+        let .Some(approval_req) = request_with(http.Method.Post, "http://127.0.0.1:8765/api/v1/jobs/j1/approval") else { assert false; return }
+        let approved_body = app_body_of(approval_req)
+        assert approved_body.contains("\"action_id\":\"a1\"")
+        assert approved_body.contains("\"approved\":true")
+
+        // Poll: risposta completa; la cronologia viene ricaricata.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v1/jobs/j1", 200, r#"{"status":"complete","reply":"Ecco la risposta."}"#)
+        http.ClientStubCtrl.on_get("/api/v1/jobs", 200, r#"{"jobs":[{"id":"j1","status":"complete","provider":"openrouter","model":"free"}]}"#)
+        handle(mut s, Msg.ChatPoll, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert !s.chat_busy
+        assert s.chat_job_id == ""
+        assert s.chat_partial == ""
+        assert s.chat.len() == 2u64
+        assert s.chat[1u64].role == "assistant"
+        assert s.chat[1u64].content == "Ecco la risposta."
+        assert s.jobs.len() == 1u64
+        assert s.jobs[0u64].id == "j1"
+
+        // Anteprima dalla cronologia.
+        http.ClientStubCtrl.on_get("/api/v1/jobs/j9", 200, r#"{"status":"complete","reply":"Vecchia risposta."}"#)
+        handle(mut s, Msg.ChatHistoryOpen("j9"), mut ui.Cmds.new<Msg>())
+        assert s.preview_id == "j9"
+        assert s.preview_status == "complete"
+        assert s.preview_text == "Vecchia risposta."
+        handle(mut s, Msg.ChatPreviewClose, mut ui.Cmds.new<Msg>())
+        assert s.preview_id == ""
+
+        // Nuova chat: la conversazione si svuota.
+        handle(mut s, Msg.ChatNew, mut ui.Cmds.new<Msg>())
+        assert s.chat.is_empty()
+        assert !s.chat_busy
+
+        // Annulla richiesta.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/v1/chat", 202, r#"{"job_id":"j2"}"#)
+        handle(mut s, Msg.ChatInput("Lunga"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ChatSend, mut ui.Cmds.new<Msg>())
+        assert s.chat_job_id == "j2"
+        http.ClientStubCtrl.on_post("/api/v1/jobs/j2/cancel", 200, r#"{"ok":true,"status":"cancelled"}"#)
+        http.ClientStubCtrl.on_get("/api/v1/jobs", 200, r#"{"jobs":[]}"#)
+        handle(mut s, Msg.ChatCancel, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert !s.chat_busy
+        assert s.chat_job_id == ""
+        assert s.status.contains("annullata")
+        let .Some(cancel_req) = request_with(http.Method.Post, "http://127.0.0.1:8765/api/v1/jobs/j2/cancel") else { assert false; return }
+        assert app_body_of(cancel_req) == "{}"
+    }
+}
+
+test "a failed chat job shows the error, the hint and the details" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = new_state(t_config())
+        http.ClientStubCtrl.on_post("/api/v1/chat", 202, r#"{"job_id":"j1"}"#)
+        handle(mut s, Msg.ChatInput("Ciao"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ChatSend, mut ui.Cmds.new<Msg>())
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v1/jobs/j1", 200, r#"{"status":"failed","error":"Il provider ha rifiutato la richiesta (HTTP 404).","hint":"Verifica il modello.","details":"not found"}"#)
+        http.ClientStubCtrl.on_get("/api/v1/jobs", 200, r#"{"jobs":[]}"#)
+        handle(mut s, Msg.ChatPoll, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert !s.chat_busy
+        assert s.chat_job_id == ""
+        assert s.chat.len() == 1u64
+        assert s.chat_error.contains("HTTP 404")
+        assert s.chat_error.contains("Verifica il modello.")
+        assert s.chat_error.contains("not found")
+
+        // L'app risponde ancora: un nuovo messaggio riparte e pulisce l'errore.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/v1/chat", 202, r#"{"job_id":"j5"}"#)
+        handle(mut s, Msg.ChatInput("Riprova"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ChatSend, mut ui.Cmds.new<Msg>())
+        assert s.chat_error == ""
+        assert s.chat_job_id == "j5"
+        assert s.chat.len() == 2u64
+    }
+}
+
+test "calendar: range, create, edit, delete and validation" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = new_state(t_config())
+        assert s.event_range == 2
+
+        // 30 giorni dal 1970-01-01 (orologio fisso nei test): 1970-01-01..1970-01-30.
+        let jan = "/api/v1/calendar/events?from=1970-01-01&to=1970-01-30"
+        http.ClientStubCtrl.on(http.Method.Get, .Target { target: jan.clone() }, 200, r#"{"events":[{"id":"e2","title":"Tardi","start":"1970-01-20 10:00","end":null,"location":null,"all_day":false},{"id":"e1","title":"Prima","start":"1970-01-02","end":"1970-01-03","location":"Via Roma","all_day":true}]}"#)
+        handle(mut s, Msg.ShowCalendar, mut ui.Cmds.new<Msg>())
+        assert s.screen is .Calendar
+        assert !s.status_error
+        assert s.status.contains("2 eventi")
+        assert s.events.len() == 2u64
+        assert s.events[0u64].id == "e1"
+        assert s.events[1u64].id == "e2"
+
+        // Filtro "Tutti": nessuna query.
+        http.ClientStubCtrl.on_get("/api/v1/calendar/events", 200, r#"{"events":[]}"#)
+        handle(mut s, Msg.EvRange(3), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.events.is_empty()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[1u64].url == "http://127.0.0.1:8765/api/v1/calendar/events"
+
+        // Validazione: titolo e inizio obbligatori.
+        handle(mut s, Msg.EventSave, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("titolo")
+        handle(mut s, Msg.EvTitle("Dentista"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.EventSave, mut ui.Cmds.new<Msg>())
+        assert s.status.contains("data di inizio")
+
+        // Creazione evento.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/v1/calendar/events", 200, r#"{"message":"Evento creato.","id":"e9","event":{"id":"e9","title":"Dentista","start":"1970-01-05 10:00","end":null,"location":"Via Roma","all_day":true}}"#)
+        http.ClientStubCtrl.on_get("/api/v1/calendar/events", 200, r#"{"events":[{"id":"e9","title":"Dentista","start":"1970-01-05 10:00","end":null,"location":"Via Roma","all_day":true}]}"#)
+        handle(mut s, Msg.EvStart("1970-01-05 10:00"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.EvLocation("Via Roma"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.EvToggleAllDay, mut ui.Cmds.new<Msg>())
+        assert s.ev_all_day
+        handle(mut s, Msg.EventSave, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("creato")
+        assert s.event_form_id == ""
+        assert s.ev_title == ""
+        assert s.ev_all_day == false
+        assert s.events.len() == 1u64
+        assert s.events[0u64].id == "e9"
+        let .Some(created) = request_with(http.Method.Post, "http://127.0.0.1:8765/api/v1/calendar/events") else { assert false; return }
+        let cb = app_body_of(created)
+        assert cb.contains("\"title\":\"Dentista\"")
+        assert cb.contains("\"start\":\"1970-01-05 10:00\"")
+        assert cb.contains("\"end\":null")
+        assert cb.contains("\"location\":\"Via Roma\"")
+        assert cb.contains("\"all_day\":true")
+
+        // Modifica: il modulo si carica e il salvataggio fa PATCH.
+        handle(mut s, Msg.EventEdit("e9"), mut ui.Cmds.new<Msg>())
+        assert s.event_form_id == "e9"
+        assert s.ev_title == "Dentista"
+        assert s.ev_location == "Via Roma"
+        assert s.ev_all_day
+        assert s.ev_end == ""
+        handle(mut s, Msg.EvTitle("Dentista (spostato)"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.EvToggleAllDay, mut ui.Cmds.new<Msg>())
+        http.ClientStubCtrl.on_patch("/api/v1/calendar/events/e9", 200, r#"{"id":"e9","title":"Dentista (spostato)","start":"1970-01-05 10:00","end":null,"location":"Via Roma","all_day":false}"#)
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v1/calendar/events", 200, r#"{"events":[{"id":"e9","title":"Dentista (spostato)","start":"1970-01-05 10:00","end":null,"location":"Via Roma","all_day":false}]}"#)
+        http.ClientStubCtrl.on_patch("/api/v1/calendar/events/e9", 200, r#"{"id":"e9","title":"Dentista (spostato)","start":"1970-01-05 10:00","end":null,"location":"Via Roma","all_day":false}"#)
+        handle(mut s, Msg.EventSave, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("aggiornato")
+        assert s.event_form_id == ""
+        let .Some(patched) = request_with(http.Method.Patch, "http://127.0.0.1:8765/api/v1/calendar/events/e9") else { assert false; return }
+        assert app_body_of(patched).contains("Dentista (spostato)")
+
+        // Eliminazione con conferma.
+        handle(mut s, Msg.Confirm("event:e9"), mut ui.Cmds.new<Msg>())
+        assert s.confirm == "event:e9"
+        handle(mut s, Msg.ConfirmCancel, mut ui.Cmds.new<Msg>())
+        assert s.confirm == ""
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v1/calendar/events", 200, r#"{"events":[]}"#)
+        http.ClientStubCtrl.on(http.Method.Delete, .Target { target: "/api/v1/calendar/events/e9".clone() }, 200, r#"{"ok":true}"#)
+        handle(mut s, Msg.Confirm("event:e9"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.confirm == ""
+        assert s.status.contains("eliminato")
+        assert s.events.is_empty()
+    }
+}
+
+test "tasks: load, create, toggle, edit, filter, delete" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = new_state(t_config())
+        let all = r#"{"tasks":[{"id":"t1","title":"Pane","done":false,"due":"2026-12-31","priority":2,"updated_at":10},{"id":"t2","title":"Latte","done":true,"due":null,"priority":1,"updated_at":11}]}"#
+        http.ClientStubCtrl.on_get("/api/v1/tasks", 200, all)
+        handle(mut s, Msg.ShowTasks, mut ui.Cmds.new<Msg>())
+        assert s.screen is .Tasks
+        assert !s.status_error
+        assert s.status.contains("2")
+        assert s.tasks.len() == 2u64
+
+        // Validazione.
+        handle(mut s, Msg.TaskSave, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("titolo")
+
+        // Creazione.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/v1/tasks", 200, r#"{"id":"t3","updated_at":12,"task":{"id":"t3","title":"Acqua","done":false,"due":"2027-01-02","priority":2,"updated_at":12}}"#)
+        http.ClientStubCtrl.on_get("/api/v1/tasks", 200, r#"{"tasks":[{"id":"t1","title":"Pane","done":false,"due":null,"priority":2,"updated_at":10},{"id":"t3","title":"Acqua","done":false,"due":"2027-01-02","priority":2,"updated_at":12}]}"#)
+        handle(mut s, Msg.TaskTitle("Acqua"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.TaskDue("2027-01-02"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.TaskPriority(2), mut ui.Cmds.new<Msg>())
+        assert s.task_priority == 2
+        handle(mut s, Msg.TaskSave, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("creata")
+        assert s.task_form_id == ""
+        assert s.task_title == ""
+        assert s.task_priority == 1
+        assert s.tasks.len() == 2u64
+        assert s.tasks[1u64].id == "t3"
+        let .Some(created) = request_with(http.Method.Post, "http://127.0.0.1:8765/api/v1/tasks") else { assert false; return }
+        assert app_body_of(created) == "{\"title\":\"Acqua\",\"due\":\"2027-01-02\",\"priority\":2}"
+
+        // Spunta la task t1 (da fare -> fatta).
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_patch("/api/v1/tasks/t1", 200, r#"{"id":"t1","title":"Pane","done":true,"due":null,"priority":2,"updated_at":10}"#)
+        http.ClientStubCtrl.on_get("/api/v1/tasks", 200, r#"{"tasks":[{"id":"t1","title":"Pane","done":true,"due":null,"priority":2,"updated_at":10},{"id":"t2","title":"Latte","done":true,"due":null,"priority":1,"updated_at":11}]}"#)
+        handle(mut s, Msg.TaskToggle("t1"), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("fatta")
+        assert s.tasks[0u64].done
+        let .Some(toggled) = request_with(http.Method.Patch, "http://127.0.0.1:8765/api/v1/tasks/t1") else { assert false; return }
+        let tb = app_body_of(toggled)
+        assert tb.contains("\"done\":true")
+        assert tb.contains("\"title\":\"Pane\"")
+        assert tb.contains("\"priority\":2")
+
+        // Modifica della task t2.
+        handle(mut s, Msg.TaskEdit("t2"), mut ui.Cmds.new<Msg>())
+        assert s.task_form_id == "t2"
+        assert s.task_title == "Latte"
+        assert s.task_due == ""
+        assert s.task_priority == 1
+        handle(mut s, Msg.TaskTitle("Latte e pane"), mut ui.Cmds.new<Msg>())
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v1/tasks", 200, r#"{"tasks":[{"id":"t2","title":"Latte e pane","done":true,"due":null,"priority":1,"updated_at":11}]}"#)
+        http.ClientStubCtrl.on_patch("/api/v1/tasks/t2", 200, r#"{"id":"t2","title":"Latte e pane","done":true,"due":null,"priority":1,"updated_at":11}"#)
+        handle(mut s, Msg.TaskSave, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("aggiornata")
+        assert s.task_form_id == ""
+        let .Some(edited) = request_with(http.Method.Patch, "http://127.0.0.1:8765/api/v1/tasks/t2") else { assert false; return }
+        let eb = app_body_of(edited)
+        assert eb.contains("\"title\":\"Latte e pane\"")
+        assert eb.contains("\"done\":true")
+
+        // Filtro.
+        handle(mut s, Msg.TaskFilter(2), mut ui.Cmds.new<Msg>())
+        assert s.task_filter == 2
+        handle(mut s, Msg.TaskFilter(0), mut ui.Cmds.new<Msg>())
+
+        // Eliminazione con conferma.
+        http.ClientStubCtrl.on(http.Method.Delete, .Target { target: "/api/v1/tasks/t2".clone() }, 200, r#"{"ok":true}"#)
+        handle(mut s, Msg.Confirm("task:t2"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("eliminata")
+        assert s.confirm == ""
+        assert s.tasks.len() == 1u64
+    }
+}
+
+test "settings: first start opens settings, save writes the file, theme and memory work" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_get("/api/v1/jobs", 200, r#"{"jobs":[]}"#)
+        let first = start()
+        assert first.screen is .Settings
+        assert first.status_error
+        assert first.status.contains("Benvenuto")
+        assert first.settings_url == "http://127.0.0.1:8765"
+
+        // Campi compilati ma non salvati: il file non esiste ancora.
         handle(mut first, Msg.SettingsUrl("http://127.0.0.1:8765/"), mut ui.Cmds.new<Msg>())
         handle(mut first, Msg.SettingsKey("  nokk_test  "), mut ui.Cmds.new<Msg>())
         handle(mut first, Msg.SettingsMember(" Franz "), mut ui.Cmds.new<Msg>())
-        handle(mut first, Msg.SaveSettings, mut ui.Cmds.new<Msg>())
-        assert !first.settings_open
-        assert !first.status_error
-        assert first.boards.len() == 1u64
-        assert first.board_id == "b1"
+        assert first.config.api_key == ""
+        assert load("nokk-bacheche.json") == Config {}
 
+        handle(mut first, Msg.SaveSettings, mut ui.Cmds.new<Msg>())
+        assert !first.status_error
+        assert first.screen is .Chat
+        assert first.config.url == "http://127.0.0.1:8765"
+        assert first.config.api_key == "nokk_test"
+        assert first.config.member == "Franz"
+        assert first.config.theme == "blood"
         let saved = load("nokk-bacheche.json")
         assert saved.url == "http://127.0.0.1:8765"
         assert saved.api_key == "nokk_test"
         assert saved.member == "Franz"
+        assert saved.theme == "blood"
 
         // Secondo avvio: legge il file e non riapre le impostazioni.
         let second = start()
-        assert !second.settings_open
-        assert second.config.url == "http://127.0.0.1:8765"
+        assert second.screen is .Chat
         assert second.config.api_key == "nokk_test"
         assert second.config.member == "Franz"
-        assert second.boards.len() == 1u64
-        assert second.board_id == "b1"
+        assert second.status_error == false
+
+        // Impostazioni: memoria, uso, briefing.
+        http.ClientStubCtrl.on_get("/api/v1/memory", 200, r#"{"memories":["Preferisco la mattina","Vivo a Roma"]}"#)
+        http.ClientStubCtrl.on_get("/api/v1/usage", 200, r#"{"date":"2026-12-29","input":10,"output":20,"total":30,"requests":2,"budget":1000}"#)
+        http.ClientStubCtrl.on_get("/api/v1/briefing", 200, r#"{"briefing":"Buongiorno Franz."}"#)
+        let s = start()
+        handle(mut s, Msg.ShowSettings, mut ui.Cmds.new<Msg>())
+        assert s.screen is .Settings
+        assert !s.status_error
+        assert s.memories.len() == 2u64
+        assert s.usage.total == 30
+        assert s.briefing == "Buongiorno Franz."
+        assert usage_line(s.usage).contains("30 token")
+        assert usage_line(s.usage).contains("limite giornaliero 1000")
+
+        // Tema: cambia subito e si salva.
+        handle(mut s, Msg.SettingsTheme("nokk"), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.config.theme == "nokk"
+        assert s.settings_theme == "nokk"
+        assert s.status.contains("Tema applicato")
+        assert load("nokk-bacheche.json").theme == "nokk"
+        assert palette_for(s.config.theme).bg != palette_for("blood").bg
+        handle(mut s, Msg.SettingsTheme("BLOOD"), mut ui.Cmds.new<Msg>())
+        assert s.config.theme == "blood"
+        assert load("nokk-bacheche.json").theme == "blood"
+
+        // Memoria: aggiungi e dimentica.
+        http.ClientStubCtrl.on_post("/api/v1/memory", 200, r#"{"ok":true,"already_saved":false,"fact":"Studio alle 7","memories":["Preferisco la mattina","Vivo a Roma","Studio alle 7"]}"#)
+        handle(mut s, Msg.MemoryInput("Studio alle 7"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.MemoryAdd, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.memories.len() == 3u64
+        assert s.memory_input == ""
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/v1/memory", 200, r#"{"ok":true,"fact":"Vivo a Roma","memories":["Preferisco la mattina","Studio alle 7"]}"#)
+        handle(mut s, Msg.MemoryForget("Vivo a Roma"), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.memories.len() == 2u64
+        assert s.status.contains("dimenticato")
+
+        // Memoria vuota: errore senza chiamata.
+        handle(mut s, Msg.MemoryInput("   "), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.MemoryAdd, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("Scrivi il fatto")
     }
 }
 
-test "open and close settings does not lose the typed values until saved" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test } {
-        stub_routes()
-        let s = new_state(t_config())
-        handle(mut s, Msg.OpenSettings, mut ui.Cmds.new<Msg>())
-        assert s.settings_open
-        assert s.settings_url == "http://127.0.0.1:8765"
-        assert s.settings_key == "nokk_test"
-        handle(mut s, Msg.SettingsKey("nokk_altra"), mut ui.Cmds.new<Msg>())
-        handle(mut s, Msg.CloseSettings, mut ui.Cmds.new<Msg>())
-        assert !s.settings_open
-        assert s.config.api_key == "nokk_test"
-        assert load("nokk-bacheche.json") == Config { url: "http://127.0.0.1:8765", api_key: "", member: "" }
+test "settings without a key shows the missing configuration message" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = new_state(Config {})
+        handle(mut s, Msg.ShowSettings, mut ui.Cmds.new<Msg>())
+        assert s.screen is .Settings
+        assert s.status_error
+        assert s.status.contains("Mancano indirizzo")
+        handle(mut s, Msg.SaveSettings, mut ui.Cmds.new<Msg>())
+        assert s.screen is .Settings
+        assert s.status_error
+        assert s.settings_error == ""
+    }
+}
+
+test "my cards without a member name explains what to do" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let cfg = Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "", theme: "blood" }
+        let s = new_state(cfg)
+        s.board_id = "b1"
+        handle(mut s, Msg.ShowMyCards, mut ui.Cmds.new<Msg>())
+        assert s.screen is .Boards
+        assert s.my_view
+        assert s.status_error
+        assert s.status.contains("nome")
     }
 }

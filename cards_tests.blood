@@ -8,6 +8,14 @@ priv fn t_card(id: str, list_id: str, title: str, position: i64, done: bool) -> 
     Card { id: id.clone(), list_id: list_id.clone(), title: title.clone(), position, done }
 }
 
+priv fn t_event(id: str, title: str, start: str, end: Option<str>, all_day: bool) -> CalendarEvent {
+    CalendarEvent { id: id.clone(), title: title.clone(), start: start.clone(), end: end.clone(), location: .None, all_day }
+}
+
+priv fn t_task(id: str, title: str, done: bool, priority: i64) -> TaskItem {
+    TaskItem { id: id.clone(), title: title.clone(), done, priority }
+}
+
 test "lists_sorted orders by position without touching the original" {
     let lists: Vec<BoardList> = [t_list("l2", "Fatte", 2), t_list("l0", "Idee", 0), t_list("l1", "Da fare", 1)]
     let sorted = lists_sorted(lists)
@@ -48,6 +56,24 @@ test "short cuts on a UTF-8 boundary and adds an ellipsis" {
     assert head("ciao", 10u64) == "ciao"
 }
 
+test "split_lines divides on newlines and keeps empty lines" {
+    let lines = split_lines("uno\ndue\n\ntre")
+    assert lines.len() == 4u64
+    assert lines[0u64] == "uno"
+    assert lines[1u64] == "due"
+    assert lines[2u64] == ""
+    assert lines[3u64] == "tre"
+    assert split_lines("").len() == 1u64
+    assert split_lines("solo").len() == 1u64
+}
+
+test "after_prefix returns the rest or None" {
+    assert after_prefix("card:", "card:c1") == .Some("c1")
+    assert after_prefix("event:", "event:") == .Some("")
+    assert after_prefix("card:", "event:e1") == .None
+    assert after_prefix("molto-lungo:", "corto") == .None
+}
+
 test "view_title gives Italian names" {
     assert view_title("todo") == "Da fare"
     assert view_title("today") == "Oggi"
@@ -79,4 +105,112 @@ test "done_of finds a card in the board and in the my-cards lists" {
     assert done_of(s, "c1") == .Some(true)
     assert done_of(s, "c7") == .Some(false)
     assert done_of(s, "assente") == .None
+}
+
+test "today_sso is 1970-01-01 with the fixed test clock and add_days_sso moves by days" {
+    provide { std.sys.Clock.Fixed } {
+        assert today_sso() == "1970-01-01"
+    }
+    assert add_days_sso("2026-12-29", 0i64) == "2026-12-29"
+    assert add_days_sso("2026-12-29", 3i64) == "2027-01-01"
+    assert add_days_sso("2026-02-28", 1i64) == "2026-03-01"
+    assert add_days_sso("non-data", 5i64) == "non-data"
+}
+
+test "events_sorted orders by start then title" {
+    let events: Vec<CalendarEvent> = [
+        t_event("e3", "Tardi", "2027-01-05 10:00", .None, false),
+        t_event("e2", "B", "2026-12-29", .None, true),
+        t_event("e1", "A", "2026-12-29", .None, true),
+        t_event("e0", "Prima", "2026-12-01", .None, false),
+    ]
+    let sorted = events_sorted(events)
+    assert sorted[0u64].id == "e0"
+    assert sorted[1u64].id == "e1"
+    assert sorted[2u64].id == "e2"
+    assert sorted[3u64].id == "e3"
+    assert events[0u64].id == "e3"
+}
+
+test "event_when shows end, location and all day" {
+    let simple = t_event("e1", "A", "2026-12-29 10:00", .None, false)
+    assert event_when(simple) == "2026-12-29 10:00"
+
+    let full = CalendarEvent {
+        id: "e2"
+        title: "Dentista"
+        start: "2026-12-30 10:00"
+        end: .Some("2026-12-30 11:00")
+        location: .Some("Via Roma")
+        all_day: false
+    }
+    assert event_when(full) == "2026-12-30 10:00 → 2026-12-30 11:00 · Via Roma"
+
+    let long = CalendarEvent { id: "e3", title: "Vacanze", start: "2027-01-01", all_day: true }
+    assert event_when(long) == "2027-01-01 · tutto il giorno"
+}
+
+test "tasks_filtered puts open tasks first and filters done" {
+    let tasks: Vec<TaskItem> = [t_task("t1", "A", true, 1), t_task("t2", "B", false, 2), t_task("t3", "C", false, 0)]
+    let all = tasks_filtered(tasks, 0i64)
+    assert all.len() == 3u64
+    assert all[0u64].id == "t2" && all[1u64].id == "t3" && all[2u64].id == "t1"
+    let open = tasks_filtered(tasks, 1i64)
+    assert open.len() == 2u64 && open[0u64].id == "t2"
+    let done = tasks_filtered(tasks, 2i64)
+    assert done.len() == 1u64 && done[0u64].id == "t1"
+    assert tasks[0u64].id == "t1"
+}
+
+test "priority_label and task_meta" {
+    assert priority_label(0i64) == "Bassa"
+    assert priority_label(1i64) == "Media"
+    assert priority_label(2i64) == "Alta"
+    assert priority_label(9i64) == "Media"
+    let t = TaskItem { id: "t1", title: "Pane", done: false, due: .Some("2026-12-31"), priority: 2 }
+    assert task_meta(t) == "Priorità Alta · scadenza 2026-12-31"
+    let done = TaskItem { id: "t2", title: "Latte", done: true, due: .None, priority: 1 }
+    assert task_meta(done) == "Priorità Media · fatta"
+}
+
+test "job status labels and active check" {
+    assert job_status_label("running") == "In corso"
+    assert job_status_label("awaiting_approval") == "In attesa di approvazione"
+    assert job_status_label("complete") == "Completata"
+    assert job_status_label("failed") == "Fallita"
+    assert job_status_label("cancelled") == "Annullata"
+    assert job_status_label("altro") == "altro"
+    assert job_is_active("running")
+    assert job_is_active("retrying")
+    assert job_is_active("awaiting_approval")
+    assert !job_is_active("complete")
+    assert !job_is_active("failed")
+    assert !job_is_active("cancelled")
+}
+
+test "job_error_text joins error, hint and details" {
+    let plain = Job {}
+    assert job_error_text(plain) == "La richiesta non è riuscita."
+    let full = Job { status: "failed", error: .Some("Il provider ha rifiutato la richiesta (HTTP 404)."), hint: .Some("Verifica il modello."), details: .Some("not found") }
+    let text = job_error_text(full)
+    assert text.contains("HTTP 404")
+    assert text.contains("Verifica il modello.")
+    assert text.contains("not found")
+}
+
+test "chat_payload keeps recent non-empty messages" {
+    let msgs: Vec<ChatMessage> = [
+        ChatMessage { role: "user", content: "uno" },
+        ChatMessage { role: "assistant", content: "due" },
+        ChatMessage { role: "user", content: "   " },
+        ChatMessage { role: "user", content: "tre" },
+    ]
+    let payload = chat_payload(msgs, 3u64)
+    assert payload.len() == 2u64
+    assert payload[0u64].content == "due"
+    assert payload[1u64].content == "tre"
+    assert payload[0u64].role == "assistant"
+    let one = chat_payload(msgs, 10u64)
+    assert one.len() == 3u64
+    assert one[0u64].content == "uno"
 }

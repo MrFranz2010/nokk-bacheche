@@ -1,13 +1,21 @@
 namespace nokkdesk
 
 priv fn t_cfg() -> Config {
-    Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "Franz" }
+    Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "Franz", theme: "blood" }
 }
 
 priv fn error_of<T>(r: Result<T, ApiError>) -> ApiError {
     match r {
         .Err(e) => e.clone()
         .Ok(_) => ApiError.BadResponse { detail: "nessun errore" }
+    }
+}
+
+priv fn body_of(r: http.ClientRequest) -> str {
+    match r.body {
+        http.ClientBody.Json { data } => data.clone()
+        http.ClientBody.Empty => ""
+        _ => ""
     }
 }
 
@@ -64,7 +72,7 @@ test "create_card posts the title to the list" {
         assert seen.len() == 1u64
         assert seen[0u64].method == http.Method.Post
         assert seen[0u64].url == "http://127.0.0.1:8765/api/v1/lists/l1/cards"
-        assert seen[0u64].body == http.ClientBody.Json { data: "{\"title\":\"Nuova\"}" }
+        assert body_of(seen[0u64]) == "{\"title\":\"Nuova\"}"
     }
 }
 
@@ -76,7 +84,7 @@ test "set_card_done patches the card" {
         assert seen.len() == 1u64
         assert seen[0u64].method == http.Method.Patch
         assert seen[0u64].url == "http://127.0.0.1:8765/api/v1/cards/c1"
-        assert seen[0u64].body == http.ClientBody.Json { data: "{\"done\":true}" }
+        assert body_of(seen[0u64]) == "{\"done\":true}"
     }
 }
 
@@ -87,7 +95,7 @@ test "move_card posts the destination list" {
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 1u64
         assert seen[0u64].url == "http://127.0.0.1:8765/api/v1/cards/c1/move"
-        assert seen[0u64].body == http.ClientBody.Json { data: "{\"list_id\":\"l2\"}" }
+        assert body_of(seen[0u64]) == "{\"list_id\":\"l2\"}"
     }
 }
 
@@ -100,6 +108,214 @@ test "my_cards encodes the member name in the query and parses list_name" {
         assert cards[0u64].list_name == .Some("Da fare")
         let seen = http.ClientStubCtrl.requests()
         assert seen[0u64].url == "http://127.0.0.1:8765/api/v1/boards/b1/my-cards?member=Franz%20Rossi&view=today"
+    }
+}
+
+test "create_board, create_list and delete_card call the right routes" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v1/boards", 200, BOARD_JSON)
+        let b = create_board(t_cfg(), "Casa", "Franz")?
+        assert b.id == "b1" && b.name == "Casa"
+
+        http.ClientStubCtrl.on_post("/api/v1/boards/b1/lists", 200, r#"{"message":"Lista creata.","list":{"id":"l9","name":"Idee","position":2}}"#)
+        let l = create_list(t_cfg(), "b1", "Idee")?
+        assert l.id == "l9" && l.name == "Idee" && l.position == 2
+
+        http.ClientStubCtrl.on(http.Method.Delete, .Target { target: "/api/v1/cards/c1".clone() }, 200, r#"{"ok":true}"#)
+        delete_card(t_cfg(), "c1")?
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3u64
+        assert body_of(seen[0u64]) == "{\"name\":\"Casa\",\"creator\":\"Franz\"}"
+        assert body_of(seen[1u64]) == "{\"name\":\"Idee\"}"
+        assert seen[2u64].method == http.Method.Delete
+        assert seen[2u64].url == "http://127.0.0.1:8765/api/v1/cards/c1"
+    }
+}
+
+test "start_chat posts messages with stream and returns the job id" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v1/chat", 202, r#"{"job_id":"abc123"}"#)
+        let msgs: Vec<ChatMessageJson> = [ChatMessageJson { role: "user", content: "Ciao" }]
+        let id = start_chat(t_cfg(), msgs)?
+        assert id == "abc123"
+        let seen = http.ClientStubCtrl.requests()
+        let body = body_of(seen[0u64])
+        assert seen[0u64].url == "http://127.0.0.1:8765/api/v1/chat"
+        assert body.contains("\"messages\":[{\"role\":\"user\",\"content\":\"Ciao\"}]")
+        assert body.contains("\"stream\":true")
+
+        // Compatibilità con il formato {"job": "..."} descritto in API.md.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/v1/chat", 202, r#"{"job":"vecchio"}"#)
+        let msgs2: Vec<ChatMessageJson> = [ChatMessageJson { role: "user", content: "Di nuovo" }]
+        assert start_chat(t_cfg(), msgs2)? == "vecchio"
+    }
+}
+
+test "get_job reads partial text, reply, errors and the pending action" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/jobs/j1", 200, r##"{"status":"awaiting_approval","partial_reply":"Sto per eseguire","tool_events":[{"name":"x"}],"action":{"id":"a1","command":"dir","workspace":"C:\\nokk"},"artifacts":[],"chat_id":null,"view":null}"##)
+        let j = get_job(t_cfg(), "j1")?
+        assert j.status == "awaiting_approval"
+        assert j.partial_reply == "Sto per eseguire"
+        assert j.reply == ""
+        assert j.error == .None
+        assert j.action == .Some(JobAction { id: "a1", command: "dir", workspace: "C:\\nokk" })
+
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v1/jobs/j2", 200, r#"{"status":"complete","reply":"Ecco la risposta.","partial_reply":"Ecco"}"#)
+        let done = get_job(t_cfg(), "j2")?
+        assert done.status == "complete"
+        assert done.reply == "Ecco la risposta."
+        assert done.action == .None
+
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v1/jobs/j3", 200, r#"{"status":"failed","error":"Il provider ha rifiutato la richiesta (HTTP 404).","hint":"Verifica il modello.","details":"not found"}"#)
+        let bad = get_job(t_cfg(), "j3")?
+        assert bad.status == "failed"
+        assert bad.error == .Some("Il provider ha rifiutato la richiesta (HTTP 404).")
+        assert bad.hint == .Some("Verifica il modello.")
+        assert bad.details == .Some("not found")
+    }
+}
+
+test "list_jobs reads the chat history" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/jobs", 200, r#"{"jobs":[{"id":"j2","status":"complete","provider":"openrouter","model":"free","created_at":1767000000.5,"action":null,"attempts":1},{"id":"j1","status":"failed","error":"boom","hint":null}]}"#)
+        let jobs = list_jobs(t_cfg())?
+        assert jobs.len() == 2u64
+        assert jobs[0u64].id == "j2"
+        assert jobs[0u64].status == "complete"
+        assert jobs[0u64].provider == .Some("openrouter")
+        assert jobs[0u64].model == .Some("free")
+        assert jobs[1u64].status == "failed"
+        assert jobs[1u64].error == .Some("boom")
+        assert jobs[1u64].provider == .None
+    }
+}
+
+test "approve_job and cancel_job post to the job routes" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v1/jobs/j1/approval", 200, r#"{"ok":true}"#)
+        approve_job(t_cfg(), "j1", "a1", true)?
+        http.ClientStubCtrl.on_post("/api/v1/jobs/j1/cancel", 200, r#"{"ok":true,"status":"cancelled"}"#)
+        cancel_job(t_cfg(), "j1")?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2u64
+        let b1 = body_of(seen[0u64])
+        assert b1.contains("\"action_id\":\"a1\"")
+        assert b1.contains("\"approved\":true")
+        assert b1.contains("\"source\":\"cli\"")
+        assert body_of(seen[1u64]) == "{}"
+    }
+}
+
+test "list_events sends from and to, or no query when empty" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on(http.Method.Get, .Target { target: "/api/v1/calendar/events?from=2026-12-29&to=2027-01-28".clone() }, 200, r#"{"events":[{"id":"e2","title":"Dentista","start":"2027-01-05 10:00","end":"2027-01-05 11:00","location":"Via Roma","all_day":false},{"id":"e1","title":"Vacanze","start":"2027-01-01","end":null,"location":null,"all_day":true}]}"#)
+        let events = list_events(t_cfg(), "2026-12-29", "2027-01-28")?
+        assert events.len() == 2u64
+        assert events[0u64].title == "Dentista"
+        assert events[0u64].location == .Some("Via Roma")
+        assert events[1u64].end == .None
+        assert events[1u64].location == .None
+        assert events[1u64].all_day == true
+
+        http.ClientStubCtrl.on_get("/api/v1/calendar/events", 200, r#"{"events":[]}"#)
+        let all = list_events(t_cfg(), "", "")?
+        assert all.is_empty()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[1u64].url == "http://127.0.0.1:8765/api/v1/calendar/events"
+    }
+}
+
+test "create, update and delete an event" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v1/calendar/events", 200, r#"{"message":"Evento creato.","id":"e9","event":{"id":"e9","title":"Dentista","start":"2026-12-30 10:00","end":null,"location":null,"all_day":false}}"#)
+        let ev = create_event(t_cfg(), EventInput { title: "Dentista", start: "2026-12-30 10:00", end: .None, location: .None, all_day: false })?
+        assert ev.id == "e9" && ev.title == "Dentista"
+
+        http.ClientStubCtrl.on_patch("/api/v1/calendar/events/e9", 200, r#"{"id":"e9","title":"Dentista","start":"2026-12-30 10:00","end":"2026-12-30 11:00","location":"Via Roma","all_day":false}"#)
+        let upd = update_event(t_cfg(), "e9", EventInput { title: "Dentista", start: "2026-12-30 10:00", end: .Some("2026-12-30 11:00"), location: .Some("Via Roma"), all_day: false })?
+        assert upd.end == .Some("2026-12-30 11:00")
+        assert upd.location == .Some("Via Roma")
+
+        http.ClientStubCtrl.on(http.Method.Delete, .Target { target: "/api/v1/calendar/events/e9".clone() }, 200, r#"{"ok":true}"#)
+        delete_event(t_cfg(), "e9")?
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3u64
+        let b1 = body_of(seen[0u64])
+        assert b1.contains("\"title\":\"Dentista\"")
+        assert b1.contains("\"start\":\"2026-12-30 10:00\"")
+        assert b1.contains("\"end\":null")
+        assert b1.contains("\"all_day\":false")
+        assert body_of(seen[1u64]).contains("\"location\":\"Via Roma\"")
+        assert seen[2u64].method == http.Method.Delete
+        assert seen[2u64].url == "http://127.0.0.1:8765/api/v1/calendar/events/e9"
+    }
+}
+
+test "tasks: list, create, update and delete" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/tasks", 200, r#"{"tasks":[{"id":"t1","title":"Pane","done":false,"due":"2026-12-31","priority":2,"updated_at":10},{"id":"t2","title":"Latte","done":true,"due":null,"priority":1,"updated_at":11}]}"#)
+        let tasks = list_tasks(t_cfg())?
+        assert tasks.len() == 2u64
+        assert tasks[0u64].title == "Pane" && tasks[0u64].priority == 2 && tasks[0u64].due == .Some("2026-12-31")
+        assert tasks[1u64].done == true && tasks[1u64].due == .None
+
+        http.ClientStubCtrl.on_post("/api/v1/tasks", 200, r#"{"id":"t9","updated_at":99,"task":{"id":"t9","title":"Nuova","done":false,"due":null,"priority":1,"updated_at":99}}"#)
+        let created = create_task(t_cfg(), "Nuova", .None, 1)?
+        assert created.id == "t9" && created.title == "Nuova"
+
+        http.ClientStubCtrl.on_patch("/api/v1/tasks/t9", 200, r#"{"id":"t9","title":"Nuova","done":true,"due":"2027-01-02","priority":0,"updated_at":99}"#)
+        let upd = update_task(t_cfg(), "t9", "Nuova", true, .Some("2027-01-02"), 0)?
+        assert upd.done == true && upd.priority == 0
+
+        http.ClientStubCtrl.on(http.Method.Delete, .Target { target: "/api/v1/tasks/t9".clone() }, 200, r#"{"ok":true}"#)
+        delete_task(t_cfg(), "t9")?
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4u64
+        assert body_of(seen[1u64]) == "{\"title\":\"Nuova\",\"due\":null,\"priority\":1}"
+        let upd_body = body_of(seen[2u64])
+        assert upd_body.contains("\"done\":true")
+        assert upd_body.contains("\"due\":\"2027-01-02\"")
+        assert upd_body.contains("\"priority\":0")
+        assert seen[3u64].method == http.Method.Delete
+    }
+}
+
+test "memory: list, add and forget" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/memory", 200, r#"{"memories":["Preferisco la mattina","Vivo a Roma"]}"#)
+        let facts = list_memory(t_cfg())?
+        assert facts.len() == 2u64 && facts[0u64] == "Preferisco la mattina"
+
+        http.ClientStubCtrl.on_post("/api/v1/memory", 200, r#"{"ok":true,"already_saved":false,"fact":"Studio alle 7","memories":["Preferisco la mattina","Vivo a Roma","Studio alle 7"]}"#)
+        let after_add = add_memory(t_cfg(), "Studio alle 7")?
+        assert after_add.len() == 3u64
+
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/v1/memory", 200, r#"{"ok":true,"fact":"Vivo a Roma","memories":["Preferisco la mattina"]}"#)
+        let after_forget = forget_memory(t_cfg(), "Vivo a Roma")?
+        assert after_forget.len() == 1u64
+
+        let seen = http.ClientStubCtrl.requests()
+        assert body_of(seen[1u64]) == "{\"action\":\"add\",\"fact\":\"Studio alle 7\"}"
+        assert body_of(seen[2u64]) == "{\"action\":\"forget\",\"fact\":\"Vivo a Roma\"}"
+    }
+}
+
+test "usage and briefing" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/usage", 200, r#"{"date":"2026-12-29","input":10,"output":20,"total":30,"requests":2,"budget":1000}"#)
+        http.ClientStubCtrl.on_get("/api/v1/briefing", 200, r#"{"briefing":"Buongiorno Franz."}"#)
+        let u = get_usage(t_cfg())?
+        assert u.date == "2026-12-29" && u.total == 30 && u.requests == 2 && u.budget == 1000
+        let b = get_briefing(t_cfg())?
+        assert b == "Buongiorno Franz."
     }
 }
 
@@ -145,6 +361,15 @@ test "a server error keeps the message from the server" {
     }
 }
 
+test "a 429 rate limit is reported with the server message" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v1/chat", 429, r#"{"error":"Troppe richieste: riprova tra un minuto."}"#)
+        let msgs: Vec<ChatMessageJson> = [ChatMessageJson { role: "user", content: "Ciao" }]
+        let e = error_of(try start_chat(t_cfg(), msgs))
+        assert e is ApiError.Server { status: 429u16, message: "Troppe richieste: riprova tra un minuto." }
+    }
+}
+
 test "a server error without a JSON body still reports the status code" {
     provide { http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_get("/api/v1/boards", 500, "errore interno")
@@ -172,7 +397,7 @@ test "a 200 reply missing a required field is a BadResponse" {
 
 test "a connection failure becomes Unreachable" {
     let stub_cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Err {
-        kind: http.RequestError.Connect { detail: "connessione rifiutata" },
+        kind: http.RequestError.Connect { detail: "connessione rifiutata".clone() },
     })
     provide { http.Client.Stub(move stub_cfg) } {
         let e = error_of(try list_boards(t_cfg()))

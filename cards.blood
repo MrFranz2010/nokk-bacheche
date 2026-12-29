@@ -1,4 +1,4 @@
-/// Piccole funzioni pure per mostrare le bacheche: ordinamento, raggruppamento, testi.
+/// Funzioni pure di supporto all'interfaccia: testo, ordinamento, date, etichette.
 namespace nokkdesk
 
 /// Riporta i primi `max_bytes` byte di `s` senza spezzare un carattere UTF-8.
@@ -16,6 +16,39 @@ pub fn short(s: str, max_bytes: u64) -> str {
     let cut = s.floor_char_boundary(max_bytes)
     let head_text: str = std.text.from_utf8_slice(b[0u64..cut]) catch { _ => return s.clone() }
     "$head_text…"
+}
+
+/// Se `s` comincia con `prefix`, restituisce il resto; altrimenti `.None`.
+pub fn after_prefix(prefix: str, s: str) -> Option<str> {
+    let pb: [u8] = prefix
+    let sb: [u8] = s
+    if sb.len() < pb.len() { return .None }
+    let i: u64 = 0u64
+    while i < pb.len() {
+        if sb[i] != pb[i] { return .None }
+        i += 1u64
+    }
+    let rest: str = std.text.from_utf8_slice(sb[pb.len()..sb.len()]) catch { _ => return .None }
+    .Some(rest)
+}
+
+/// Divide `s` alle andate a capo. Restituisce almeno un elemento.
+pub fn split_lines(s: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let b: [u8] = s
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < b.len() {
+        if b[i] == 10u8 {
+            let piece: str = std.text.from_utf8_slice(b[start..i]) catch { _ => "" }
+            out.push(piece)
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    let last: str = std.text.from_utf8_slice(b[start..b.len()]) catch { _ => "" }
+    out.push(last)
+    out
 }
 
 /// Copia di `lists` ordinata per `position` crescente (insertion sort, le liste sono poche).
@@ -129,4 +162,172 @@ pub fn done_of(s: AppState, card_id: str) -> Option<bool> {
         if c.id == card_id { return .Some(c.done) }
     }
     .None
+}
+
+// ---------------------------------------------------------------------------
+// Date
+// ---------------------------------------------------------------------------
+
+/// Data e ora locali di adesso.
+pub fn now_local() -> std.time.DateTime needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    try { std.time.local(ts)? } catch { _ => std.time.utc(ts) }
+}
+
+/// Oggi come `AAAA-MM-GG`.
+pub fn today_sso() -> str needs { std.sys.Clock } {
+    std.time.format_civil(now_local(), "%Y-%m-%d")
+}
+
+/// Aggiunge `n` giorni a una data `AAAA-MM-GG`; se la data non è valida la restituisce com'è.
+pub fn add_days_sso(day: str, n: i64) -> str {
+    let d = try { std.time.parse_date(day)? } catch { _ => return day.clone() }
+    std.time.format_date(std.time.add_days(d, n))
+}
+
+// ---------------------------------------------------------------------------
+// Calendario
+// ---------------------------------------------------------------------------
+
+/// Eventi ordinati per inizio crescente (poi per titolo).
+pub fn events_sorted(events: Vec<CalendarEvent>) -> Vec<CalendarEvent> {
+    let out: Vec<CalendarEvent> = Vec.with_capacity<CalendarEvent>(events.len())
+    for e in events {
+        out.push(e.clone())
+    }
+    for i in 1u64..out.len() {
+        let key = out[i].clone()
+        let j = i
+        loop {
+            if j == 0u64 { break }
+            let prev = out[j - 1u64].clone()
+            if prev.start < key.start { break }
+            if prev.start == key.start && prev.title <= key.title { break }
+            out[j] = prev
+            j -= 1u64
+        }
+        out[j] = key
+    }
+    out
+}
+
+/// Testo della riga di un evento: inizio, fine e luogo.
+pub fn event_when(e: CalendarEvent) -> str {
+    let out: str = head(e.start, 40u64)
+    if e.end is .Some(fine) {
+        if fine != "" {
+            out.push(" → ")
+            out.push(head(fine, 40u64))
+        }
+    }
+    if e.location is .Some(loc) {
+        if loc != "" {
+            out.push(" · ")
+            out.push(short(loc, 40u64))
+        }
+    }
+    if e.all_day {
+        let all: str = " · tutto il giorno"
+        out.push(all)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Task
+// ---------------------------------------------------------------------------
+
+/// Etichetta della priorità (0 bassa, 1 media, 2 alta).
+pub fn priority_label(p: i64) -> str {
+    match p {
+        2 => "Alta"
+        0 => "Bassa"
+        _ => "Media"
+    }
+}
+
+/// Task visibili per filtro: 0 tutte, 1 da fare, 2 fatte. Le da fare vengono prima.
+pub fn tasks_filtered(tasks: Vec<TaskItem>, filter: i64) -> Vec<TaskItem> {
+    let open: Vec<TaskItem> = Vec.new<TaskItem>()
+    let done: Vec<TaskItem> = Vec.new<TaskItem>()
+    for t in tasks {
+        if t.done { done.push(t.clone()) } else { open.push(t.clone()) }
+    }
+    let out: Vec<TaskItem> = Vec.with_capacity<TaskItem>(open.len() + done.len())
+    if filter != 2 {
+        for t in open { out.push(t.clone()) }
+    }
+    if filter != 1 {
+        for t in done { out.push(t.clone()) }
+    }
+    out
+}
+
+/// Riga di dettagli di una task: scadenza e priorità.
+pub fn task_meta(t: TaskItem) -> str {
+    let out: str = "Priorità ${priority_label(t.priority)}"
+    if t.due is .Some(due) {
+        if due != "" {
+            out.push(" · scadenza ")
+            out.push(head(due, 20u64))
+        }
+    }
+    if t.done { out.push(" · fatta") }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Chat
+// ---------------------------------------------------------------------------
+
+/// Etichetta italiana dello stato di un job di chat.
+pub fn job_status_label(status: str) -> str {
+    match status {
+        "complete" => "Completata"
+        "failed" => "Fallita"
+        "cancelled" => "Annullata"
+        "running" => "In corso"
+        "retrying" => "Nuovo tentativo"
+        "awaiting_approval" => "In attesa di approvazione"
+        _ => status.clone()
+    }
+}
+
+/// True se il job è ancora in movimento sul server.
+pub fn job_is_active(status: str) -> bool {
+    !(status == "complete" || status == "failed" || status == "cancelled")
+}
+
+/// Testo dell'errore di un job fallito, con suggerimento e dettagli se presenti.
+pub fn job_error_text(j: Job) -> str {
+    let out: str = "La richiesta non è riuscita."
+    if j.error is .Some(e) {
+        if !e.trim().is_empty() { out = e.clone() }
+    }
+    if j.hint is .Some(h) {
+        if !h.trim().is_empty() {
+            out.push(" ")
+            out.push(h)
+        }
+    }
+    if j.details is .Some(d) {
+        if !d.trim().is_empty() {
+            out.push(" Dettagli: ")
+            out.push(head(d, 300u64))
+        }
+    }
+    out
+}
+
+/// Unisce i messaggi della conversazione in `ChatMessageJson` (tiene gli ultimi `max`).
+pub fn chat_payload(messages: Vec<ChatMessage>, max: u64) -> Vec<ChatMessageJson> {
+    let out: Vec<ChatMessageJson> = Vec.new<ChatMessageJson>()
+    let n = messages.len()
+    let start = if n > max { n - max } else { 0u64 }
+    for i in start..n {
+        let m = messages[i]
+        if m.content.trim().is_empty() { continue }
+        out.push(ChatMessageJson { role: m.role.clone(), content: m.content.clone() })
+    }
+    out
 }

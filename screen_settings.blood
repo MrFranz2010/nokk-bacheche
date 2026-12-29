@@ -1,0 +1,263 @@
+/// Schermata Impostazioni: indirizzo, chiave API, nome, tema, memoria personale, uso e briefing.
+namespace nokkdesk
+
+fn usage_line(u: Usage) -> str {
+    let out: str = "Oggi (${u.date}): ${u.requests} richieste · ${u.total} token (ingresso ${u.input}, uscita ${u.output})"
+    if u.budget > 0i64 {
+        out.push(" · limite giornaliero ${u.budget} token")
+    }
+    out
+}
+
+fn settings_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    v.scroll("settings-scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.col("settings-body", ui.Box { w: .Fill, gap: 10.0 }, |mut v| {
+            // Connessione
+            let conn_st = st_panel(mut v, p)
+            v.col("settings-conn", ui.Box { style: conn_st, w: .Fill, gap: 6.0 }, |mut v| {
+                let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
+                v.text("conn-title", "Connessione al server NOKK", title_st)
+                let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                v.text_box("conn-hint", "Indirizzo, chiave, nome e tema si salvano in nokk-bacheche.json accanto all'eseguibile. La chiave API è la stessa di NOKK, sezione Impostazioni → API.", .Fill, .Hug, hint_st)
+                form_field(mut v, p, "url", "Indirizzo del server", "http://127.0.0.1:8765", s.settings_url, |move t| Msg.SettingsUrl(move t))
+                form_field(mut v, p, "key", "Chiave API (nokk_...)", "Incolla qui la chiave API di NOKK", s.settings_key, |move t| Msg.SettingsKey(move t))
+                form_field(mut v, p, "member", "Il tuo nome in NOKK", "Serve per «Le mie card» (es. Franz)", s.settings_member, |move t| Msg.SettingsMember(move t))
+                if !s.settings_error.is_empty() {
+                    let err_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.danger)
+                    v.text_box("settings-error", s.settings_error, .Fill, .Hug, err_st)
+                }
+                v.row("actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                    v.button_box("save", "Salva", .Hug, .Hug, st_primary(mut v, p), Msg.SaveSettings)
+                    let note_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+                    v.text_box("actions-note", "Dopo il salvataggio l'app ricarica i dati dal server.", .Fill, .Hug, note_st)
+                })
+            })
+
+            // Tema
+            let theme_st = st_panel(mut v, p)
+            v.col("settings-theme", ui.Box { style: theme_st, w: .Fill, gap: 6.0 }, |mut v| {
+                let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
+                v.text("theme-title", "Tema", title_st)
+                let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                v.text_box("theme-hint", "Il tema cambia subito, in tutte le schermate, e resta salvato nel file delle impostazioni.", .Fill, .Hug, hint_st)
+                v.row("theme-row", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                    v.button_box("theme-blood", "Blood (rosso e nero)", .Hug, .Hug, st_nav(mut v, p, s.settings_theme == "blood"), Msg.SettingsTheme("blood"))
+                    v.button_box("theme-nokk", "NOKK (viola)", .Hug, .Hug, st_nav(mut v, p, s.settings_theme == "nokk"), Msg.SettingsTheme("nokk"))
+                    v.space()
+                    let cur_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                    v.text("theme-current", "Tema attivo: ${theme_label(s.config.theme)}", cur_st)
+                })
+                let pal_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+                v.text_box("theme-desc", "Blood: fondo #0a0a0a, superfici #141414 e #1b1b1b, testo #f5f5f5 e #a3a3a3, accento rosso #c8102e (hover #e01b36), bordi #2a2a2a. Piatto, raggio 0, nessun gradiente e nessuna ombra.", .Fill, .Hug, pal_st)
+            })
+
+            // Memoria personale
+            let mem_st = st_panel(mut v, p)
+            v.col("settings-memory", ui.Box { style: mem_st, w: .Fill, gap: 6.0 }, |mut v| {
+                v.row("mem-head", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                    let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
+                    v.text("mem-title", "Memoria personale", title_st)
+                    let cnt_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                    v.text("mem-count", "${s.memories.len()} fatti", cnt_st)
+                })
+                let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                v.text_box("mem-hint", "Fatti che NOKK ricorda di te e usa nelle risposte. Sono salvati sul server.", .Fill, .Hug, hint_st)
+                if s.memories.is_empty() {
+                    let empty_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                    v.text_box("mem-empty", "Nessun fatto in memoria. Scrivilo qui sotto e premi Aggiungi.", .Fill, .Hug, empty_st)
+                }
+                for i in 0..s.memories.len() {
+                    let fact = s.memories[i]
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(p.panel_forte)
+                        border_w: 1.0
+                        border: .Some(p.border)
+                        pad: ui.Insets.xy(8.0, 6.0)
+                        radius: 0.0
+                        corners: .Sharp
+                    })
+                    v.row_ix(i, ui.Box { style: row_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                        let f_st = st_text(mut v, 13.0, ui.FACE_REGULAR, p.text)
+                        v.text_box("fact", fact, .Fill, .Hug, f_st)
+                        v.button_box("forget", "Dimentica", .Hug, .Hug, st_small(mut v, p, false), Msg.MemoryForget(fact.clone()))
+                    })
+                }
+                v.row("mem-add", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                    let f_st = st_field(mut v, p)
+                    v.field("memory-input", "Es. Preferisco studiare la mattina", s.memory_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: f_st }, |move t| Msg.MemoryInput(move t))
+                    v.button_box("memory-add-btn", "Aggiungi", .Hug, .Fixed { pt: 32.0 }, st_primary(mut v, p), Msg.MemoryAdd)
+                })
+            })
+
+            // Uso e briefing
+            let meta_st_panel = st_panel(mut v, p)
+            v.col("settings-meta", ui.Box { style: meta_st_panel, w: .Fill, gap: 6.0 }, |mut v| {
+                let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
+                v.text("meta-title", "Uso di oggi e briefing", title_st)
+                let txt_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
+                if s.usage.date.is_empty() {
+                    let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                    v.text_box("usage-empty", "Premi Aggiorna per leggere l'uso di oggi e il briefing.", .Fill, .Hug, hint_st)
+                } else {
+                    v.text_box("usage-line", usage_line(s.usage), .Fill, .Hug, txt_st)
+                }
+                if !s.briefing.is_empty() {
+                    v.text("briefing-lbl", "Briefing di oggi", st_text(mut v, 12.0, ui.FACE_MEDIUM, p.text2))
+                    render_text(mut v, "brief", s.briefing, txt_st)
+                }
+            })
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Azioni
+// ---------------------------------------------------------------------------
+
+/// Entra nella schermata Impostazioni e ricarica memoria, uso e briefing.
+fn open_settings_screen(mut s: AppState) needs { http.Client } {
+    s.settings_url = s.config.url.clone()
+    s.settings_key = s.config.api_key.clone()
+    s.settings_member = s.config.member.clone()
+    s.settings_theme = normalize_theme(s.config.theme)
+    s.settings_error = ""
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    load_settings_data(mut s)
+}
+
+fn load_settings_data(mut s: AppState) needs { http.Client } {
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    let all_ok = true
+    let r1 = try list_memory(s.config)
+    match r1 {
+        .Ok(ms) => s.memories = ms
+        .Err(e) => { set_error(mut s, e.message()); all_ok = false }
+    }
+    let r2 = try get_usage(s.config)
+    match r2 {
+        .Ok(u) => s.usage = u
+        .Err(e) => { set_error(mut s, e.message()); all_ok = false }
+    }
+    let r3 = try get_briefing(s.config)
+    match r3 {
+        .Ok(b) => s.briefing = b
+        .Err(e) => { set_error(mut s, e.message()); all_ok = false }
+    }
+    if all_ok { set_ok(mut s, "Impostazioni, memoria e uso aggiornati.") }
+}
+
+/// Cambia tema subito e lo salva nel file di configurazione.
+fn settings_theme_action(mut s: AppState, id: str) needs { std.sys.Env, std.sys.Fs } {
+    let theme = normalize_theme(id)
+    s.settings_theme = theme.clone()
+    s.config.theme = theme.clone()
+    let path = default_path()
+    let saved = try save(path, s.config.cleaned())
+    match saved {
+        .Ok(_) => {
+            s.settings_error = ""
+            set_ok(mut s, "Tema applicato: ${theme_label(theme)}.")
+        }
+        .Err(_) => {
+            s.settings_error = "Tema applicato, ma non riesco a salvare nokk-bacheche.json accanto all'eseguibile."
+            set_error(mut s, s.settings_error.clone())
+        }
+    }
+}
+
+fn save_settings_action(mut s: AppState) needs { http.Client, std.sys.Env, std.sys.Fs } {
+    let draft = Config {
+        url: s.settings_url.trim().clone()
+        api_key: s.settings_key.trim().clone()
+        member: s.settings_member.trim().clone()
+        theme: normalize_theme(s.settings_theme)
+    }
+    let new_cfg = draft.cleaned()
+    let path = default_path()
+    let saved = try save(path, new_cfg)
+    match saved {
+        .Ok(_) => {
+            let changed = new_cfg.url != s.config.url || new_cfg.api_key != s.config.api_key
+            s.config = new_cfg
+            s.settings_url = s.config.url.clone()
+            s.settings_key = s.config.api_key.clone()
+            s.settings_member = s.config.member.clone()
+            s.settings_theme = s.config.theme.clone()
+            s.settings_error = ""
+            if changed {
+                // I dati caricati vengono da un altro server: si riparte puliti.
+                s.boards.clear()
+                s.board_id = ""
+                s.board_name = ""
+                s.lists.clear()
+                s.cards.clear()
+                s.my_todo.clear()
+                s.my_today.clear()
+                s.my_overdue.clear()
+                s.selected_card = ""
+                s.jobs.clear()
+                s.events.clear()
+                s.tasks.clear()
+                s.memories.clear()
+                s.usage = Usage {}
+                s.briefing = ""
+                s.confirm = ""
+                reset_job(mut s)
+                s.chat.clear()
+                s.chat_error = ""
+                s.preview_id = ""
+                s.preview_text = ""
+                s.preview_status = ""
+            }
+            if !s.config.is_complete() {
+                set_error(mut s, MISSING_CONFIG_MSG.clone())
+                return
+            }
+            s.screen = Screen.Chat
+            set_ok(mut s, "Impostazioni salvate. Scrivi un messaggio a NOKK o scegli una sezione.")
+            load_history(mut s, false)
+        }
+        .Err(_) => {
+            s.settings_error = "Non riesco a salvare il file delle impostazioni accanto all'eseguibile."
+            set_error(mut s, s.settings_error.clone())
+        }
+    }
+}
+
+fn memory_add_action(mut s: AppState) needs { http.Client } {
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    let fact = s.memory_input.trim()
+    if fact.is_empty() {
+        set_error(mut s, "Scrivi il fatto che NOKK deve ricordare.")
+        return
+    }
+    let r = try add_memory(s.config, fact)
+    match r {
+        .Ok(ms) => {
+            s.memories = ms
+            s.memory_input = ""
+            set_ok(mut s, "Fatto salvato in memoria.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn memory_forget_action(mut s: AppState, fact: str) needs { http.Client } {
+    let r = try forget_memory(s.config, fact)
+    match r {
+        .Ok(ms) => {
+            s.memories = ms
+            set_ok(mut s, "Fatto dimenticato.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}

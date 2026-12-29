@@ -1,0 +1,341 @@
+/// Schermata Chat: conversazione con NOKK, streaming del testo parziale, approvazioni,
+/// cronologia delle chat recenti.
+namespace nokkdesk
+
+// ---------------------------------------------------------------------------
+// Disegno
+// ---------------------------------------------------------------------------
+
+/// Fumetto di un messaggio (utente, NOKK, errore o anteprima).
+fn chat_bubble(mut v: ui.View<Msg>, p: Palette, key: str, who: str, who_color: ui.Color, text: str, border_color: ui.Color) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(p.panel_forte)
+        border_w: 1.0
+        border: .Some(border_color)
+        pad: ui.Insets.xy(10.0, 8.0)
+        radius: 0.0
+        corners: .Sharp
+    })
+    v.col(key, ui.Box { style: box_st, w: .Fill, gap: 4.0 }, |mut v| {
+        let who_st = st_text(mut v, 11.0, ui.FACE_BOLD, who_color)
+        v.text("who", who, who_st)
+        let txt_st = st_text(mut v, 13.0, ui.FACE_REGULAR, p.text)
+        render_text(mut v, "ln", text, txt_st)
+    })
+}
+
+fn chat_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    v.row("chat", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+        let main_st = st_panel(mut v, p)
+        v.col("chat-main", ui.Box { style: main_st, w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+            v.row("chat-head", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
+                v.text("chat-title", "Chat con NOKK", title_st)
+                let state_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                if s.chat_busy {
+                    if s.chat_awaiting {
+                        v.text("chat-state", "In attesa di approvazione", state_st)
+                    } else {
+                        v.text("chat-state", "Sto scrivendo…", state_st)
+                    }
+                } else {
+                    v.text("chat-state", "Pronta", state_st)
+                }
+                v.space()
+                if s.chat_busy {
+                    v.button_box("chat-cancel", "Annulla richiesta", .Hug, .Hug, st_nav(mut v, p, false), Msg.ChatCancel)
+                }
+                v.button_box("chat-new", "Nuova chat", .Hug, .Hug, st_nav(mut v, p, false), Msg.ChatNew)
+            })
+
+            // I messaggi sono in ordine dal più recente in alto, così la risposta in arrivo resta visibile.
+            v.scroll("chat-messages", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }, |mut v| {
+                if !s.preview_id.is_empty() {
+                    let ptitle = "Cronologia · ${short(s.preview_id, 12u64)} · ${job_status_label(s.preview_status)}"
+                    chat_bubble(mut v, p, "preview", ptitle, p.accent_text, s.preview_text, p.accent)
+                    v.button_box("preview-close", "Chiudi anteprima", .Hug, .Hug, st_nav(mut v, p, false), Msg.ChatPreviewClose)
+                }
+                if s.chat_awaiting {
+                    let box_st = v.style(ui.Style {
+                        bg: .Some(p.panel_forte)
+                        border_w: 1.0
+                        border: .Some(p.danger)
+                        pad: ui.Insets.xy(10.0, 8.0)
+                        radius: 0.0
+                        corners: .Sharp
+                    })
+                    v.col("approval", ui.Box { style: box_st, w: .Fill, gap: 5.0 }, |mut v| {
+                        let t_st = st_text(mut v, 12.0, ui.FACE_BOLD, p.danger)
+                        v.text("approval-title", "NOKK chiede di eseguire un comando", t_st)
+                        let txt_st = st_text(mut v, 13.0, ui.FACE_REGULAR, p.text)
+                        render_text(mut v, "cmd", s.chat_command, txt_st)
+                        if !s.chat_workspace.is_empty() {
+                            let ws_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+                            v.text_box("approval-ws", "Cartella: ${short(s.chat_workspace, 120u64)}", .Fill, .Hug, ws_st)
+                        }
+                        v.row("approval-actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                            v.button_box("approve-yes", "Approva", .Hug, .Hug, st_primary(mut v, p), Msg.ChatApprove(true))
+                            v.button_box("approve-no", "Rifiuta", .Hug, .Hug, st_nav(mut v, p, false), Msg.ChatApprove(false))
+                        })
+                    })
+                }
+                if s.chat_busy {
+                    let who: str = if s.chat_awaiting { "NOKK · in attesa di approvazione".clone() } else { "NOKK · sto scrivendo…".clone() }
+                    let body: str = if s.chat_partial.is_empty() { "Attendo la risposta dal server…".clone() } else { s.chat_partial.clone() }
+                    chat_bubble(mut v, p, "live", who, p.accent_text, body, p.border)
+                }
+                if !s.chat_error.is_empty() {
+                    chat_bubble(mut v, p, "chat-error", "Errore", p.danger, s.chat_error, p.danger)
+                }
+                for k in 0..s.chat.len() {
+                    let m = s.chat[s.chat.len() - 1u64 - k]
+                    let is_user = m.role == "user"
+                    let who: str = if is_user { "Tu".clone() } else { "NOKK".clone() }
+                    let who_color = if is_user { p.text2 } else { p.accent_text }
+                    let border = if is_user { p.border } else { p.border_forte }
+                    let text = if m.content.trim().is_empty() { "(messaggio vuoto)".clone() } else { m.content.clone() }
+                    chat_bubble(mut v, p, "msg-$k", who, who_color, text, border)
+                }
+                if s.chat.is_empty() && !s.chat_busy && s.chat_error.is_empty() && s.preview_id.is_empty() {
+                    let hint_st = st_text(mut v, 13.0, ui.FACE_REGULAR, p.text2)
+                    v.text_box("chat-empty", "Scrivi un messaggio a NOKK qui sotto e premi Invia. Con Invio invii senza toccare il pulsante. La risposta arriva dal server e compare qui mentre viene scritta.", .Fill, .Hug, hint_st)
+                }
+            })
+
+            v.row("composer", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                let field_st = st_field(mut v, p)
+                v.field("chat-input", "Scrivi a NOKK…", s.chat_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st }, |move text| Msg.ChatInput(move text))
+                v.button_box("chat-send", "Invia", .Hug, .Fixed { pt: 34.0 }, st_primary(mut v, p), Msg.ChatSend)
+            })
+            if !s.chat_busy {
+                v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.ChatSend)
+            }
+        })
+
+        let hist_st = st_panel(mut v, p)
+        v.col("chat-history", ui.Box { style: hist_st, w: .Fixed { pt: 250.0 }, h: .Fill, gap: 6.0 }, |mut v| {
+            v.row("hist-head", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                let title_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.text2)
+                v.text("hist-title", "CRONOLOGIA CHAT", title_st)
+                v.space()
+                v.button_box("hist-refresh", "Aggiorna", .Hug, .Hug, st_small(mut v, p, false), Msg.Refresh)
+            })
+            v.scroll("hist-list", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }, |mut v| {
+                if s.jobs.is_empty() {
+                    let empty_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                    v.text_box("hist-empty", "Nessuna chat recente.", .Fill, .Hug, empty_st)
+                }
+                for j in s.jobs {
+                    let item_st = st_small(mut v, p, j.id == s.preview_id)
+                    let label = "${short(j.id, 8u64)} · ${job_status_label(j.status)}"
+                    v.button_box("job-${j.id}", label, .Fill, .Hug, item_st, Msg.ChatHistoryOpen(j.id.clone()))
+                }
+            })
+            let hint_st = st_text(mut v, 11.0, ui.FACE_REGULAR, p.text2)
+            v.text_box("hist-hint", "Tocca una voce per vedere la risposta di quella chat.", .Fill, .Hug, hint_st)
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Azioni
+// ---------------------------------------------------------------------------
+
+fn reset_job(mut s: AppState) {
+    s.chat_busy = false
+    s.chat_awaiting = false
+    s.chat_job_id = ""
+    s.chat_partial = ""
+    s.chat_action_id = ""
+    s.chat_command = ""
+    s.chat_workspace = ""
+    s.chat_status = ""
+}
+
+fn load_history(mut s: AppState, announce: bool) needs { http.Client } {
+    if !s.config.is_complete() {
+        if announce { set_error(mut s, MISSING_CONFIG_MSG.clone()) }
+        return
+    }
+    let r = try list_jobs(s.config)
+    match r {
+        .Ok(js) => {
+            s.jobs = js
+            if announce { set_ok(mut s, "Cronologia chat aggiornata (${s.jobs.len()} chat).") }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn send_chat(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { http.Client } {
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    if s.chat_busy {
+        set_error(mut s, "NOKK sta ancora rispondendo: attendi oppure premi Annulla richiesta.")
+        return
+    }
+    let text = s.chat_input.trim()
+    if text.is_empty() {
+        set_error(mut s, "Scrivi un messaggio prima di inviarlo.")
+        return
+    }
+    s.chat.push(ChatMessage { role: "user".clone(), content: text.clone() })
+    s.chat_input = ""
+    s.chat_error = ""
+    s.chat_partial = ""
+    s.chat_status = "running".clone()
+    let payload = chat_payload(s.chat, 40u64)
+    let r = try start_chat(s.config, payload)
+    match r {
+        .Ok(job_id) => {
+            if job_id.is_empty() {
+                set_error(mut s, "Il server non ha restituito l'identificativo della richiesta. Aggiorna e riprova.")
+                return
+            }
+            s.chat_job_id = job_id
+            s.chat_busy = true
+            set_ok(mut s, "Richiesta inviata. NOKK sta rispondendo…")
+            cmds.after(std.time.millis(150), Msg.ChatPoll)
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn poll_chat(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { http.Client } {
+    if s.chat_job_id.is_empty() {
+        s.chat_busy = false
+        return
+    }
+    let job_id = s.chat_job_id.clone()
+    let r = try get_job(s.config, job_id)
+    match r {
+        .Ok(j) => apply_job(mut s, j, mut cmds)
+        .Err(e) => {
+            reset_job(mut s)
+            set_error(mut s, e.message())
+        }
+    }
+}
+
+fn apply_job(mut s: AppState, j: Job, mut cmds: ui.Cmds<Msg>) needs { http.Client } {
+    s.chat_status = j.status.clone()
+    match j.status {
+        "complete" => {
+            let reply: str = if j.reply.trim().is_empty() { "Il server non ha restituito testo.".clone() } else { j.reply.clone() }
+            s.chat.push(ChatMessage { role: "assistant".clone(), content: reply })
+            reset_job(mut s)
+            s.chat_error = ""
+            set_ok(mut s, "Risposta ricevuta.")
+            load_history(mut s, false)
+        }
+        "failed" => {
+            let text = job_error_text(j)
+            reset_job(mut s)
+            s.chat_error = text.clone()
+            set_error(mut s, short(text, 200u64))
+            load_history(mut s, false)
+        }
+        "cancelled" => {
+            reset_job(mut s)
+            set_ok(mut s, "Richiesta annullata.")
+            load_history(mut s, false)
+        }
+        "awaiting_approval" => {
+            s.chat_awaiting = true
+            match j.action {
+                .Some(a) => {
+                    s.chat_action_id = a.id.clone()
+                    s.chat_command = a.command.clone()
+                    s.chat_workspace = a.workspace.clone()
+                }
+                .None => {}
+            }
+            if !j.partial_reply.is_empty() { s.chat_partial = j.partial_reply.clone() }
+            cmds.after(std.time.millis(400), Msg.ChatPoll)
+        }
+        _ => {
+            s.chat_awaiting = false
+            s.chat_action_id = ""
+            s.chat_command = ""
+            if !j.partial_reply.is_empty() { s.chat_partial = j.partial_reply.clone() }
+            cmds.after(std.time.millis(250), Msg.ChatPoll)
+        }
+    }
+}
+
+fn cancel_chat_action(mut s: AppState) needs { http.Client } {
+    if s.chat_job_id.is_empty() {
+        set_error(mut s, "Nessuna richiesta in corso da annullare.")
+        return
+    }
+    let job_id = s.chat_job_id.clone()
+    let r = try cancel_job(s.config, job_id)
+    match r {
+        .Ok(_) => {
+            reset_job(mut s)
+            set_ok(mut s, "Richiesta annullata.")
+            load_history(mut s, false)
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn start_new_chat(mut s: AppState) {
+    if s.chat_busy {
+        set_error(mut s, "C'è una richiesta in corso: premi Annulla richiesta prima di iniziare una nuova chat.")
+        return
+    }
+    s.chat.clear()
+    s.chat_error = ""
+    s.chat_partial = ""
+    s.preview_id = ""
+    s.preview_text = ""
+    s.preview_status = ""
+    set_ok(mut s, "Nuova chat pronta. Scrivi un messaggio a NOKK.")
+}
+
+fn approve_action(mut s: AppState, approved: bool) needs { http.Client } {
+    if s.chat_job_id.is_empty() || s.chat_action_id.is_empty() {
+        set_error(mut s, "Nessuna azione in attesa di approvazione.")
+        return
+    }
+    let job_id = s.chat_job_id.clone()
+    let action_id = s.chat_action_id.clone()
+    let r = try approve_job(s.config, job_id, action_id, approved)
+    match r {
+        .Ok(_) => {
+            s.chat_awaiting = false
+            s.chat_action_id = ""
+            s.chat_command = ""
+            s.chat_workspace = ""
+            if approved {
+                set_ok(mut s, "Azione approvata: NOKK la sta eseguendo.")
+            } else {
+                set_ok(mut s, "Azione rifiutata: il comando non verrà eseguito.")
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn open_history_job(mut s: AppState, job_id: str) needs { http.Client } {
+    let r = try get_job(s.config, job_id)
+    match r {
+        .Ok(j) => {
+            let status = j.status.clone()
+            let text: str = match status {
+                "complete" => if j.reply.trim().is_empty() { "Il server non ha restituito testo.".clone() } else { j.reply.clone() },
+                "failed" => job_error_text(j),
+                "cancelled" => "Richiesta annullata.".clone(),
+                _ => if j.partial_reply.trim().is_empty() { "La richiesta è ancora in corso e non c'è ancora testo. Premi Aggiorna tra poco.".clone() } else { j.partial_reply.clone() },
+            }
+            s.preview_id = job_id.clone()
+            s.preview_status = status
+            s.preview_text = text
+            set_ok(mut s, "Chat ${short(job_id, 8u64)}: ${job_status_label(s.preview_status)}.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}

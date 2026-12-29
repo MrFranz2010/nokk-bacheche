@@ -1,15 +1,35 @@
-/// Impostazioni dell'app: indirizzo del server NOKK, chiave API e nome del membro.
+/// Impostazioni dell'app, temi e palette dei colori.
+/// Tema predefinito: Blood (rosso e nero, piatto, raggio 0, nessuna ombra).
+/// Tema alternativo: NOKK (il viola usato dall'interfaccia web).
 /// Il file JSON sta accanto all'eseguibile (stile `dock.json`).
 namespace nokkdesk
 
 pub const DEFAULT_URL: str = "http://127.0.0.1:8765"
 pub const CONFIG_FILE_NAME: str = "nokk-bacheche.json"
+pub const THEME_BLOOD: str = "blood"
+pub const THEME_NOKK: str = "nokk"
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct Config {
     pub url: str = "http://127.0.0.1:8765"
     pub api_key: str = ""
     pub member: str = ""
+    pub theme: str = "blood"
+}
+
+/// Nome del tema valido: qualunque valore diverso da "nokk" diventa "blood".
+pub fn normalize_theme(id: str) -> str {
+    let t = id.trim()
+    let b: [u8] = t
+    if b.len() == 4u64 && (b[0] | 32u8) == 110u8 && (b[1] | 32u8) == 111u8 && (b[2] | 32u8) == 107u8 && (b[3] | 32u8) == 107u8 {
+        return THEME_NOKK.clone()
+    }
+    THEME_BLOOD.clone()
+}
+
+/// Etichetta italiana del tema.
+pub fn theme_label(id: str) -> str {
+    if normalize_theme(id) == THEME_NOKK { "NOKK (viola)".clone() } else { "Blood (rosso e nero)".clone() }
 }
 
 /// Toglie le barre finali da `url` (per esempio `http://host:8765/` -> `http://host:8765`).
@@ -23,7 +43,8 @@ pub fn without_trailing_slashes(url: str) -> str {
     std.text.from_utf8_slice(b[0u64..end]) catch { _ => return url.clone() }
 }
 
-/// Normalizza i campi: niente spazi esterni, URL predefinito se vuoto, niente barra finale.
+/// Normalizza i campi: niente spazi esterni, URL predefinito se vuoto, niente barra finale,
+/// tema valido.
 pub fn Config.cleaned(c: Config) -> Config {
     let url = without_trailing_slashes(c.url.trim())
     let final_url = if url.is_empty() { DEFAULT_URL.clone() } else { url }
@@ -31,6 +52,7 @@ pub fn Config.cleaned(c: Config) -> Config {
         url: final_url
         api_key: c.api_key.trim().clone()
         member: c.member.trim().clone()
+        theme: normalize_theme(c.theme)
     }
 }
 
@@ -65,7 +87,105 @@ pub fn load(path: str) -> Config needs { std.sys.Fs } {
     }
 }
 
-/// Scrive il file JSON (compatto, con i tre campi url, api_key, member).
+/// Scrive il file JSON (compatto, con i campi url, api_key, member, theme).
 pub fn save(path: str, c: Config) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text(path, std.json.encode(c))?
+}
+
+// ---------------------------------------------------------------------------
+// Palette
+// ---------------------------------------------------------------------------
+
+/// Colori di un tema. Tutto piatto: niente gradienti, niente ombre, raggio 0.
+@derive(Copy)
+pub struct Palette {
+    /// Sfondo della finestra.
+    pub bg: ui.Color
+    /// Superficie di pannelli e barre (colonne, schede).
+    pub panel: ui.Color
+    /// Superficie rialzata (campi, card, elemento attivo).
+    pub panel_forte: ui.Color
+    /// Barra superiore e laterale.
+    pub bar: ui.Color
+    /// Elemento di navigazione attivo o in hover.
+    pub bar_active: ui.Color
+    /// Bordi normali.
+    pub border: ui.Color
+    /// Bordi marcati (controlli non selezionati, separatori forti).
+    pub border_forte: ui.Color
+    /// Testo principale.
+    pub text: ui.Color
+    /// Testo secondario.
+    pub text2: ui.Color
+    /// Accento (pulsanti primari, bordi attivi, logo).
+    pub accent: ui.Color
+    /// Accento sotto il puntatore.
+    pub accent_hover: ui.Color
+    /// Accento schiarito per il testo su fondo scuro.
+    pub accent_text: ui.Color
+    /// Testo sopra l'accento.
+    pub on_accent: ui.Color
+    /// Errori.
+    pub danger: ui.Color
+}
+
+/// Tema Blood: nero `#0a0a0a`, superfici `#141414`/`#1b1b1b`, testo `#f5f5f5`/`#a3a3a3`,
+/// accento rosso `#c8102e` (hover `#e01b36`), bordi `#2a2a2a`.
+pub fn theme_blood() -> Palette {
+    let bg = ui.Color.from_rgb(0x0a0a0au32, 1.0)
+    let panel = ui.Color.from_rgb(0x141414u32, 1.0)
+    let panel_forte = ui.Color.from_rgb(0x1b1b1bu32, 1.0)
+    let border = ui.Color.from_rgb(0x2a2a2au32, 1.0)
+    let text = ui.Color.from_rgb(0xf5f5f5u32, 1.0)
+    let text2 = ui.Color.from_rgb(0xa3a3a3u32, 1.0)
+    let accent = ui.Color.from_rgb(0xc8102eu32, 1.0)
+    Palette {
+        bg
+        panel
+        panel_forte
+        bar: ui.Color.from_rgb(0x141414u32, 1.0)
+        bar_active: ui.Color.from_rgb(0x1b1b1bu32, 1.0)
+        border
+        border_forte: ui.Color.mix_srgb(border, text2, 0.35)
+        text
+        text2
+        accent
+        accent_hover: ui.Color.from_rgb(0xe01b36u32, 1.0)
+        accent_text: ui.Color.mix_srgb(accent, text, 0.30)
+        on_accent: text
+        danger: ui.Color.from_rgb(0xff6b6bu32, 1.0)
+    }
+}
+
+/// Tema NOKK: gli stessi colori viola dell'interfaccia web delle bacheche.
+pub fn theme_nokk() -> Palette {
+    let bg = ui.Color.from_rgb(0x0b0d17u32, 1.0)
+    let panel = ui.Color.from_rgb(0x111326u32, 1.0)
+    let panel_forte = ui.Color.from_rgb(0x14172eu32, 1.0)
+    let bar = ui.Color.from_rgb(0x191c35u32, 1.0)
+    let bar_active = ui.Color.from_rgb(0x212544u32, 1.0)
+    let text = ui.Color.from_rgb(0xeef0ffu32, 1.0)
+    let text2 = ui.Color.from_rgb(0xa6abc9u32, 1.0)
+    let accent = ui.Color.from_rgb(0x7c5cffu32, 1.0)
+    Palette {
+        bg
+        panel
+        panel_forte
+        bar
+        bar_active
+        border: ui.Color.from_rgb(0xffffffu32, 0.10)
+        border_forte: ui.Color.from_rgb(0xffffffu32, 0.20)
+        text
+        text2
+        accent
+        accent_hover: ui.Color.mix_srgb(accent, text, 0.38)
+        accent_text: ui.Color.mix_srgb(accent, text, 0.28)
+        on_accent: ui.Color.from_rgb(0xffffffu32, 1.0)
+        danger: ui.Color.from_rgb(0xff5c7au32, 1.0)
+    }
+}
+
+/// Palette del tema scelto ("blood" predefinito, "nokk" alternativo).
+pub fn palette_for(theme: str) -> Palette {
+    if normalize_theme(theme) == THEME_NOKK { theme_nokk() } else { theme_blood() }
 }

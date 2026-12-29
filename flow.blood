@@ -1,0 +1,43 @@
+/// Azioni comuni fra le schermate: aggiornamento della schermata attiva, conferme di eliminazione.
+namespace nokkdesk
+
+/// Messaggio "Aggiorna": ricarica i dati della schermata attiva.
+fn refresh_current(mut s: AppState) needs { http.Client, std.sys.Clock } {
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    match s.screen {
+        Screen.Chat => load_history(mut s, true)
+        Screen.Calendar => load_events(mut s)
+        Screen.Tasks => load_tasks(mut s)
+        Screen.Boards => refresh_boards(mut s)
+        Screen.Settings => load_settings_data(mut s)
+    }
+}
+
+/// Esegue l'eliminazione confermata ("card:<id>", "event:<id>", "task:<id>").
+fn confirm_yes(mut s: AppState) needs { http.Client, std.sys.Clock } {
+    match after_prefix("card:", s.confirm) {
+        .Some(id) => {
+            delete_card_action(mut s, id)
+            return
+        }
+        .None => {}
+    }
+    match after_prefix("event:", s.confirm) {
+        .Some(id) => {
+            delete_event_action(mut s, id)
+            return
+        }
+        .None => {}
+    }
+    match after_prefix("task:", s.confirm) {
+        .Some(id) => {
+            delete_task_action(mut s, id)
+            return
+        }
+        .None => {}
+    }
+    s.confirm = ""
+}
