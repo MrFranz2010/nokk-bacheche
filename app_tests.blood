@@ -41,7 +41,7 @@ priv fn app_body_of(r: http.ClientRequest) -> str {
 }
 
 test "board flow: refresh, create, complete, move, delete card, my cards, server error" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         stub_board_routes()
         let s = new_state(t_config())
 
@@ -156,7 +156,7 @@ test "server down: the app shows an Italian error and keeps working" {
     let down = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Err {
         kind: http.RequestError.Connect { detail: "connessione rifiutata".clone() },
     })
-    provide { http.Client.Stub(move down), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(move down), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let s = new_state(t_config())
         handle(mut s, Msg.ShowTasks, mut ui.Cmds.new<Msg>())
         assert s.status_error
@@ -169,7 +169,7 @@ test "server down: the app shows an Italian error and keeps working" {
 }
 
 test "chat: send, streaming partial, approval, complete, history preview, new chat" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let s = new_state(t_config())
 
         // Messaggio vuoto: errore, nessuna chiamata.
@@ -284,7 +284,7 @@ test "chat: send, streaming partial, approval, complete, history preview, new ch
 }
 
 test "a failed chat job shows the error, the hint and the details" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let s = new_state(t_config())
         http.ClientStubCtrl.on_post("/api/v1/chat", 202, r#"{"job_id":"j1"}"#)
         handle(mut s, Msg.ChatInput("Ciao"), mut ui.Cmds.new<Msg>())
@@ -313,7 +313,7 @@ test "a failed chat job shows the error, the hint and the details" {
 }
 
 test "calendar: range, create, edit, delete and validation" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let s = new_state(t_config())
         assert s.event_range == 2
 
@@ -406,7 +406,7 @@ test "calendar: range, create, edit, delete and validation" {
 }
 
 test "tasks: load, create, toggle, edit, filter, delete" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let s = new_state(t_config())
         let all = r#"{"tasks":[{"id":"t1","title":"Pane","done":false,"due":"2026-12-31","priority":2,"updated_at":10},{"id":"t2","title":"Latte","done":true,"due":null,"priority":1,"updated_at":11}]}"#
         http.ClientStubCtrl.on_get("/api/v1/tasks", 200, all)
@@ -490,7 +490,7 @@ test "tasks: load, create, toggle, edit, filter, delete" {
 }
 
 test "settings: first start opens settings, save writes the file, theme and memory work" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         http.ClientStubCtrl.on_get("/api/v1/jobs", 200, r#"{"jobs":[]}"#)
         let first = start()
         assert first.screen is .Settings
@@ -574,7 +574,7 @@ test "settings: first start opens settings, save writes the file, theme and memo
 }
 
 test "settings without a key shows the missing configuration message" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let s = new_state(Config {})
         handle(mut s, Msg.ShowSettings, mut ui.Cmds.new<Msg>())
         assert s.screen is .Settings
@@ -588,7 +588,7 @@ test "settings without a key shows the missing configuration message" {
 }
 
 test "my cards without a member name explains what to do" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let cfg = Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "", theme: "blood" }
         let s = new_state(cfg)
         s.board_id = "b1"

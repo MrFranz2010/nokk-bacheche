@@ -54,7 +54,7 @@ test "base64 encode for HTTP Basic auth" {
 }
 
 test "bot screen: load, template editor, save with Basic auth, use in chat, export/import, run, delete, web login error" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let s = new_state(bt_config())
         http.ClientStubCtrl.on_get("/api/bots", 200, bt_payload("[$BT_BOT_B1]"))
         handle(mut s, Msg.ShowBot, mut ui.Cmds.new<Msg>())
@@ -196,7 +196,7 @@ test "bot screen: load, template editor, save with Basic auth, use in chat, expo
 }
 
 test "pipelines: load, choose bots, create, choose idea, delete" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let s = new_state(bt_config())
         s.bots.push(bt_bot("b1", "Idee"))
         s.bots.push(bt_bot("b2", "Dev"))

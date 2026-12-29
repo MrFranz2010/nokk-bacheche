@@ -6,10 +6,12 @@ pub fn main() -> u8 {
     // norma su 127.0.0.1:8765. `ui.WindowHost` è l'host nativo (Win32 + Direct3D 12 + DirectWrite).
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         provide { ui.WindowHost } {
-            let state = start()
-            ui.app.run("NOKK", 1240.0, 780.0, move state,
-                |s, mut v| draw(s, mut v),
-                |mut s, move msg, mut cmds| handle(mut s, move msg, mut cmds))
+            provide { Clipboard.Live } {
+                let state = start()
+                ui.app.run("NOKK", 1240.0, 780.0, move state,
+                    |s, mut v| draw(s, mut v),
+                    |mut s, move msg, mut cmds| handle(mut s, move msg, mut cmds))
+            }
         }
     }
 }

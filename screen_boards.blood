@@ -12,8 +12,8 @@ fn boards_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             border_w: 1.0
             border: .Some(p.border)
             pad: ui.Insets.all(10.0)
-            radius: 0.0
-            corners: .Sharp
+            radius: R_MD
+            corners: .Rounded
         })
         v.col("sidebar", ui.Box { style: sb_st, w: .Fixed { pt: 200.0 }, h: .Fill, gap: 6.0 }, |mut v| {
             let head_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.text2)
@@ -33,8 +33,8 @@ fn boards_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         border: .Some(if active { p.accent } else { p.border })
                         color: .Some(if active { p.accent_text } else { p.text })
                         pad: ui.Insets.xy(8.0, 7.0)
-                        radius: 0.0
-                        corners: .Sharp
+                        radius: R_MD
+                        corners: .Rounded
                         font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
                     })
                     v.button_box("board-${b.id}", short(b.name, 22u64), .Fill, .Hug, item_st, Msg.OpenBoard(b.id.clone()))
@@ -87,6 +87,10 @@ fn board_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         empty_hint(mut v, p, "Bacheca senza liste", "Questa bacheca non ha liste. Scrivi il nome qui sopra e premi Crea lista.")
         return
     }
+    if s.drag_active && s.drag_kind == "card" {
+        let hint_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.accent_text)
+        v.text_box("board-drop-hint", drop_hint_text(s), .Fill, .Hug, hint_st)
+    }
     v.row("columns", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
         for i in 0..s.lists.len() {
             column_view(s, p, i, mut v)
@@ -102,8 +106,8 @@ fn column_view(s: AppState, p: Palette, ix: u64, mut v: ui.View<Msg>) {
         border_w: 1.0
         border: .Some(p.border)
         pad: ui.Insets.all(8.0)
-        radius: 0.0
-        corners: .Sharp
+        radius: R_MD
+        corners: .Rounded
     })
     v.col_ix(ix, ui.Box { style: col_st, w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
         v.row("head", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
@@ -140,10 +144,31 @@ fn card_row(mut v: ui.View<Msg>, p: Palette, c: Card, selected: bool, show_list:
         border_w: 1.0
         border: .Some(if selected { p.accent } else { p.border })
         pad: ui.Insets.xy(8.0, 7.0)
-        radius: 0.0
-        corners: .Sharp
+        radius: R_MD
+        corners: .Rounded
+        animate: true
+        fade_enter: true
     })
     v.col("card-${c.id}", ui.Box { style: card_st, w: .Fill, gap: 5.0 }, |mut v| {
+        let drag_id = c.id.clone()
+        let handle_st = st_text(mut v, 12.0, ui.FACE_BOLD, p.text2)
+        v.row("drag-handle-row", ui.Box { w: .Fill, gap: 4.0, align: .Center }, |mut v| {
+            v.text("drag-handle", "⋮⋮", handle_st)
+            let hint_st = st_text(mut v, 10.5, ui.FACE_REGULAR, p.text2)
+            v.text("drag-hint", "trascina la card", hint_st)
+            v.space()
+        })
+        v.on_input_masked(ui.InputMask.pointer(), |move ev: ui.InputEvent| -> ui.Reply<Msg> {
+            match ev.kind {
+                ui.InputKind.Down { button, .. } => {
+                    if button is .Left { .Send(Msg.DragCard { kind: "card", id: drag_id.clone(), phase: 0i64, dx: 0.0, dy: 0.0, w: CARD_W }) } else { .Pass }
+                }
+                ui.InputKind.Move => .Send(Msg.DragCard { kind: "card", id: drag_id.clone(), phase: 1i64, dx: ev.x, dy: ev.y, w: CARD_W })
+                ui.InputKind.Up { .. } => .Send(Msg.DragCard { kind: "card", id: drag_id.clone(), phase: 2i64, dx: ev.x, dy: ev.y, w: CARD_W })
+                ui.InputKind.Cancel => .Send(Msg.DragCard { kind: "card", id: drag_id.clone(), phase: 3i64, dx: 0.0, dy: 0.0, w: 0.0 })
+                _ => .Pass
+            }
+        })
         v.row("top", ui.Box { w: .Fill, gap: 7.0, align: .Start }, |mut v| {
             let done_st = v.style(ui.Style {
                 bg: .Some(if c.done { p.accent } else { ui.Color.clear() })
@@ -153,8 +178,8 @@ fn card_row(mut v: ui.View<Msg>, p: Palette, c: Card, selected: bool, show_list:
                 border: .Some(if c.done { p.accent } else { p.border_forte })
                 color: .Some(if c.done { p.on_accent } else { p.text2 })
                 pad: ui.Insets.xy(6.0, 3.0)
-                radius: 0.0
-                corners: .Sharp
+                radius: R_MD
+                corners: .Rounded
                 font: ui.Font.sized(10.5, ui.FACE_BOLD)
             })
             if c.done {
@@ -180,8 +205,8 @@ fn card_row(mut v: ui.View<Msg>, p: Palette, c: Card, selected: bool, show_list:
                     border: .Some(if selected { p.accent } else { p.border })
                     color: .Some(if selected { p.accent_text } else { p.text2 })
                     pad: ui.Insets.xy(6.0, 3.0)
-                    radius: 0.0
-                    corners: .Sharp
+                    radius: R_MD
+                    corners: .Rounded
                     font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
                 })
                 if selected {
@@ -209,8 +234,8 @@ fn card_row(mut v: ui.View<Msg>, p: Palette, c: Card, selected: bool, show_list:
                         border: .Some(p.border)
                         color: .Some(p.text)
                         pad: ui.Insets.xy(8.0, 4.0)
-                        radius: 0.0
-                        corners: .Sharp
+                        radius: R_MD
+                        corners: .Rounded
                         font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
                     })
                     v.button_box("to-${t.id}", "→ ${short(t.name, 22u64)}", .Fill, .Hug, mv_st, Msg.MoveCard { card_id: c.id.clone(), list_id: t.id.clone() })
@@ -253,8 +278,8 @@ fn my_column(s: AppState, p: Palette, ix: u64, view: str, title: str, cards: Vec
         border_w: 1.0
         border: .Some(p.border)
         pad: ui.Insets.all(8.0)
-        radius: 0.0
-        corners: .Sharp
+        radius: R_MD
+        corners: .Rounded
     })
     v.col_ix(ix, ui.Box { style: col_st, w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
         v.row("head", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {

@@ -87,6 +87,24 @@ pub fn lists_sorted(lists: Vec<BoardList>) -> Vec<BoardList> {
     out
 }
 
+/// Lista a cui appartiene la card `card_id` (stringa vuota se non trovata).
+pub fn card_list_of(cards: Vec<Card>, card_id: str) -> str {
+    for c in cards {
+        if c.id == card_id { return c.list_id.clone() }
+    }
+    "".clone()
+}
+
+/// Posizione della card `card_id` nella sua lista, ordinata per `position`.
+pub fn card_index_in_list(cards: Vec<Card>, card_id: str) -> i64 {
+    let list_id = card_list_of(cards, card_id)
+    let ordered = cards_in_list(cards, list_id)
+    for i in 0..ordered.len() {
+        if ordered[i].id == card_id { return i.to_i64() }
+    }
+    0i64
+}
+
 /// Copia di `cards` che stanno nella lista `list_id`, ordinata per `position` crescente.
 pub fn cards_in_list(cards: Vec<Card>, list_id: str) -> Vec<Card> {
     let out: Vec<Card> = Vec.with_capacity<Card>(cards.len())

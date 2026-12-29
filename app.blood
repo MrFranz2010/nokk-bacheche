@@ -159,6 +159,23 @@ pub struct AppState {
     system: SystemStatus
     machine_output: str
     export_status: str
+
+    // Rifiniture UI: selezione del testo selezionabile e trascinamento
+    sel_id: str
+    sel_anchor: i64
+    sel_focus: i64
+    sel_rows: i64
+    sel_text: str
+    sel_drag: bool
+    drag_kind: str
+    drag_id: str
+    drag_active: bool
+    drag_dx: f32
+    drag_dy: f32
+    drag_w: f32
+    drag_from_list: str
+    drag_target_list: str
+    drag_target_ix: i64
 }
 
 /// Messaggi della finestra.
@@ -336,6 +353,15 @@ pub enum Msg {
     ExportIcs
     MachineStatus
     MachineAction(str)
+
+    // UI: selezione del testo e trascinamento
+    SelDown { block: str, row: i64, count: i64, text: str }
+    SelDrag(i64)
+    SelRelease
+    SelCopy
+    SelAll
+    SelClear
+    DragCard { kind: str, id: str, phase: i64, dx: f32, dy: f32, w: f32 }
 }
 
 pub fn new_state(move cfg: Config) -> AppState {
@@ -464,6 +490,21 @@ pub fn new_state(move cfg: Config) -> AppState {
         system: SystemStatus {}
         machine_output: ""
         export_status: ""
+        sel_id: ""
+        sel_anchor: 0i64
+        sel_focus: 0i64
+        sel_rows: 0i64
+        sel_text: ""
+        sel_drag: false
+        drag_kind: ""
+        drag_id: ""
+        drag_active: false
+        drag_dx: 0.0
+        drag_dy: 0.0
+        drag_w: 0.0
+        drag_from_list: ""
+        drag_target_list: ""
+        drag_target_ix: 0i64
     }
 }
 
@@ -475,20 +516,23 @@ pub fn st_text(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.
     v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
 }
 
-/// Pulsante di navigazione o secondario compatto.
+/// Pulsante di navigazione o secondario compatto (angoli arrotondati, bordo in hover).
 fn st_nav(mut v: ui.View<Msg>, p: Palette, active: bool) -> ui.StyleId {
     if active {
         v.style(ui.Style {
-            bg: .Some(p.bar_active)
-            hover_bg: .Some(p.bar_active)
-            pressed_bg: .Some(p.bar_active)
+            bg: .Some(p.accent.with_alpha(0.90))
+            hover_bg: .Some(p.accent_hover)
+            pressed_bg: .Some(p.accent_hover)
             border_w: 1.0
             border: .Some(p.accent)
-            color: .Some(p.accent_text)
-            pad: ui.Insets.xy(10.0, 6.0)
-            radius: 0.0
-            corners: .Sharp
-            font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+            hover_border: .Some(p.accent_hover)
+            pressed_border: .Some(p.accent_hover)
+            color: .Some(p.on_accent)
+            pad: ui.Insets.xy(12.0, 7.0)
+            radius: R_MD
+            corners: .Rounded
+            font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+            animate: true
         })
     } else {
         v.style(ui.Style {
@@ -497,11 +541,14 @@ fn st_nav(mut v: ui.View<Msg>, p: Palette, active: bool) -> ui.StyleId {
             pressed_bg: .Some(p.bar_active)
             border_w: 1.0
             border: .Some(p.border)
+            hover_border: .Some(p.border_forte)
+            pressed_border: .Some(p.accent)
             color: .Some(p.text)
-            pad: ui.Insets.xy(10.0, 6.0)
-            radius: 0.0
-            corners: .Sharp
+            pad: ui.Insets.xy(12.0, 7.0)
+            radius: R_MD
+            corners: .Rounded
             font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+            animate: true
         })
     }
 }
@@ -513,11 +560,14 @@ fn st_primary(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
         pressed_bg: .Some(p.accent_hover)
         border_w: 1.0
         border: .Some(p.accent)
+        hover_border: .Some(p.accent_hover)
+        pressed_border: .Some(p.accent_hover)
         color: .Some(p.on_accent)
-        pad: ui.Insets.xy(14.0, 7.0)
-        radius: 0.0
-        corners: .Sharp
+        pad: ui.Insets.xy(15.0, 8.0)
+        radius: R_MD
+        corners: .Rounded
         font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        animate: true
     })
 }
 
@@ -528,11 +578,14 @@ fn st_secondary(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
         pressed_bg: .Some(p.bar_active)
         border_w: 1.0
         border: .Some(p.border)
+        hover_border: .Some(p.border_forte)
+        pressed_border: .Some(p.accent)
         color: .Some(p.text)
-        pad: ui.Insets.xy(14.0, 7.0)
-        radius: 0.0
-        corners: .Sharp
+        pad: ui.Insets.xy(15.0, 8.0)
+        radius: R_MD
+        corners: .Rounded
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        animate: true
     })
 }
 
@@ -546,10 +599,11 @@ fn st_small(mut v: ui.View<Msg>, p: Palette, active: bool) -> ui.StyleId {
             border_w: 1.0
             border: .Some(p.accent)
             color: .Some(p.on_accent)
-            pad: ui.Insets.xy(8.0, 4.0)
-            radius: 0.0
-            corners: .Sharp
-            font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+            pad: ui.Insets.xy(9.0, 5.0)
+            radius: R_SM
+            corners: .Rounded
+            font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+            animate: true
         })
     } else {
         v.style(ui.Style {
@@ -558,38 +612,45 @@ fn st_small(mut v: ui.View<Msg>, p: Palette, active: bool) -> ui.StyleId {
             pressed_bg: .Some(p.bar_active)
             border_w: 1.0
             border: .Some(p.border)
+            hover_border: .Some(p.border_forte)
+            pressed_border: .Some(p.accent)
             color: .Some(p.text)
-            pad: ui.Insets.xy(8.0, 4.0)
-            radius: 0.0
-            corners: .Sharp
+            pad: ui.Insets.xy(9.0, 5.0)
+            radius: R_SM
+            corners: .Rounded
             font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+            animate: true
         })
     }
 }
 
-/// Stile di un campo di testo.
+/// Stile di un campo di testo: angoli arrotondati, bordo più chiaro in hover.
 fn st_field(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(p.panel_forte)
         border_w: 1.0
         border: .Some(p.border)
-        pad: ui.Insets.xy(8.0, 5.0)
-        radius: 0.0
-        corners: .Sharp
+        hover_border: .Some(p.border_forte)
+        pressed_border: .Some(p.accent)
+        pad: ui.Insets.xy(10.0, 6.0)
+        radius: R_SM
+        corners: .Rounded
         color: .Some(p.text)
+        hover_color: .Some(p.text)
         font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        animate: true
     })
 }
 
-/// Pannello con bordo: superficie piana per le sezioni.
+/// Pannello con bordo: superficie piana, angoli arrotondati, spaziatura ampia.
 fn st_panel(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(p.panel)
         border_w: 1.0
         border: .Some(p.border)
-        pad: ui.Insets.all(10.0)
-        radius: 0.0
-        corners: .Sharp
+        pad: ui.Insets.all(14.0)
+        radius: R_LG
+        corners: .Rounded
     })
 }
 
@@ -607,9 +668,10 @@ fn confirm_row(mut v: ui.View<Msg>, p: Palette, question: str) {
         bg: .Some(p.panel_forte)
         border_w: 1.0
         border: .Some(p.danger)
-        pad: ui.Insets.xy(8.0, 6.0)
-        radius: 0.0
-        corners: .Sharp
+        pad: ui.Insets.xy(10.0, 8.0)
+        radius: R_SM
+        corners: .Rounded
+        fade_enter: true
     })
     v.col("confirm", ui.Box { style: box_st, w: .Fill, gap: 6.0 }, |mut v| {
         let q_st = st_text(mut v, 12.5, ui.FACE_MEDIUM, p.text)
@@ -623,7 +685,7 @@ fn confirm_row(mut v: ui.View<Msg>, p: Palette, question: str) {
 }
 
 fn empty_hint(mut v: ui.View<Msg>, p: Palette, title: str, detail: str) {
-    let box_st = v.style(ui.Style { bg: .Some(p.panel), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.all(18.0), radius: 0.0, corners: .Sharp })
+    let box_st = v.style(ui.Style { bg: .Some(p.panel), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.all(22.0), radius: R_MD, corners: .Rounded, fade_enter: true })
     v.col("hint", ui.Box { style: box_st, w: .Fill, gap: 6.0 }, |mut v| {
         let t_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
         v.text("hint-title", title, t_st)
@@ -657,8 +719,9 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
             topbar(s, p, mut v)
             v.row("workspace", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
                 nav_sidebar(s, p, mut v)
-                let content_st = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.all(12.0) })
+                let content_st = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.all(14.0) })
                 v.col("content", ui.Box { style: content_st, w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+                    selection_bar(mut v, p, s)
                     match s.screen {
                         Screen.Chat => chat_screen(s, p, mut v)
                         Screen.Calendar => calendar_screen(s, p, mut v)
@@ -671,6 +734,11 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                 })
             })
             statusbar(s, p, mut v)
+            if !s.sel_id.is_empty() {
+                v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods { cmd: true }, Msg.SelCopy)
+                v.key(ui.KeyIn.Char { ch: 97u32 }, ui.Mods { cmd: true }, Msg.SelAll)
+                v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.SelClear)
+            }
         })
     })
 }
@@ -688,17 +756,18 @@ pub fn section_title(s: AppState) -> str {
 }
 
 fn topbar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    let bar_st = v.style(ui.Style { bg: .Some(p.bar), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.xy(14.0, 8.0), radius: 0.0, corners: .Sharp })
-    v.row("topbar", ui.Box { style: bar_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
-        let logo_st = st_text(mut v, 15.0, ui.FACE_BOLD, p.accent_text)
+    let bar_st = v.style(ui.Style { bg: .Some(p.bar), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.xy(16.0, 10.0), radius: R_MD, corners: .Rounded })
+    v.row("topbar", ui.Box { style: bar_st, w: .Fill, gap: 10.0, align: .Center }, |mut v| {
+        let logo_st = st_text(mut v, 13.0, ui.FACE_BOLD, p.on_accent)
         v.text("logo", "NOKK", logo_st)
-        let sep_st = st_text(mut v, 14.0, ui.FACE_REGULAR, p.text2)
+        let sep_st = st_text(mut v, 14.0, ui.FACE_REGULAR, p.border_forte)
         v.text("sep", "/", sep_st)
-        let title_st = st_text(mut v, 14.0, ui.FACE_SEMIBOLD, p.text)
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
         v.text("section", section_title(s), title_st)
         v.space()
-        let busy_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
         if s.chat_busy {
+            ui.kit.spinner(mut v, "busy-spin", 14.0, p.accent_text)
+            let busy_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
             v.text("busy", "NOKK sta rispondendo…", busy_st)
         }
         v.button_box("nav-refresh", "Aggiorna", .Hug, .Hug, st_nav(mut v, p, false), Msg.Refresh)
@@ -710,9 +779,9 @@ fn nav_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         bg: .Some(p.bar)
         border_w: 1.0
         border: .Some(p.border)
-        pad: ui.Insets.all(10.0)
-        radius: 0.0
-        corners: .Sharp
+        pad: ui.Insets.all(12.0)
+        radius: R_MD
+        corners: .Rounded
     })
     v.col("nav", ui.Box { style: sb_st, w: .Fixed { pt: 190.0 }, h: .Fill, gap: 6.0 }, |mut v| {
         let head_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.text2)
@@ -739,9 +808,9 @@ fn statusbar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         bg: .Some(p.bar)
         border_w: 1.0
         border: .Some(p.border)
-        pad: ui.Insets.xy(12.0, 5.0)
-        radius: 0.0
-        corners: .Sharp
+        pad: ui.Insets.xy(14.0, 6.0)
+        radius: R_MD
+        corners: .Rounded
     })
     v.row("statusbar", ui.Box { style: st_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
         let color = if s.status_error { p.danger } else { p.text2 }
@@ -794,7 +863,7 @@ pub fn start() -> AppState needs { std.sys.Env, std.sys.Fs, http.Client } {
 
 /// Gestisce i messaggi della finestra. Le chiamate HTTP sono sincrone: se falliscono,
 /// l'app resta aperta e mostra il messaggio nella barra di stato.
-pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () needs { http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, Clipboard } {
     match move msg {
         Msg.ShowChat => {
             s.screen = Screen.Chat
@@ -841,6 +910,7 @@ pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () need
                 s.selected_card = move id
                 s.confirm = ""
             }
+            clear_selection(mut s)
         }
         Msg.MoveCard { card_id, list_id } => move_card_action(mut s, card_id, list_id)
         Msg.SetDraft { list_id, text } => {
@@ -997,5 +1067,185 @@ pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () need
         Msg.ExportIcs => export_ics_action(mut s)
         Msg.MachineStatus => machine_status_action(mut s)
         Msg.MachineAction(action) => machine_action_action(mut s, action)
+
+        // UI: selezione del testo e trascinamento
+        Msg.SelDown { block, row, count, text } => {
+            if !(s.sel_id == block) {
+                s.sel_id = move block
+                s.sel_text = move text
+                s.sel_rows = count
+            }
+            let r = clamp_sel_row(row, s.sel_rows)
+            s.sel_anchor = r
+            s.sel_focus = r
+            s.sel_drag = true
+        }
+        Msg.SelDrag(row) => {
+            if !s.sel_id.is_empty() { s.sel_focus = clamp_sel_row(row, s.sel_rows) }
+        }
+        Msg.SelRelease => { s.sel_drag = false }
+        Msg.SelAll => {
+            if !s.sel_id.is_empty() && s.sel_rows > 0i64 {
+                s.sel_anchor = 0i64
+                s.sel_focus = s.sel_rows - 1i64
+            }
+        }
+        Msg.SelClear => clear_selection(mut s)
+        Msg.SelCopy => sel_copy_action(mut s)
+        Msg.DragCard { kind, id, phase, dx, dy, w } => drag_message(mut s, kind, id, phase, dx, dy, w)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// UI: selezione e copia, trascinamento
+// ---------------------------------------------------------------------------
+
+fn clamp_sel_row(row: i64, rows: i64) -> i64 {
+    if rows <= 0i64 { return 0i64 }
+    if row < 0i64 { 0i64 } else if row > rows - 1i64 { rows - 1i64 } else { row }
+}
+
+fn clear_selection(mut s: AppState) {
+    s.sel_id = ""
+    s.sel_text = ""
+    s.sel_anchor = 0i64
+    s.sel_focus = 0i64
+    s.sel_rows = 0i64
+    s.sel_drag = false
+}
+
+/// Copia negli appunti le righe selezionate del blocco attivo.
+fn sel_copy_action(mut s: AppState) needs { Clipboard } {
+    if s.sel_id.is_empty() {
+        set_error(mut s, "Nessun testo selezionato: premi su una riga della risposta e trascina per scegliere le righe.")
+        return
+    }
+    let bounds = sel_bounds(s.sel_anchor, s.sel_focus)
+    let (lo, hi) = bounds
+    let text = sel_text_of(s.sel_text, lo, hi)
+    if text.is_empty() {
+        set_error(mut s, "Nessun testo selezionato da copiare.")
+        return
+    }
+    if Clipboard.write(text.clone()) {
+        set_ok(mut s, "Testo copiato negli appunti (${text.len()} byte).")
+    } else {
+        set_error(mut s, "Copia non riuscita: gli appunti di Windows non sono disponibili. Riprova tra un istante.")
+    }
+}
+
+fn clear_drag(mut s: AppState) {
+    s.drag_kind = ""
+    s.drag_id = ""
+    s.drag_active = false
+    s.drag_dx = 0.0
+    s.drag_dy = 0.0
+    s.drag_w = 0.0
+    s.drag_from_list = ""
+    s.drag_target_list = ""
+    s.drag_target_ix = 0i64
+}
+
+/// Messaggio di trascinamento (card della bacheca o task del planner).
+/// `phase`: 0 = inizio, 1 = movimento, 2 = rilascio, 3 = annulla.
+fn drag_message(mut s: AppState, kind: str, id: str, phase: i64, dx: f32, dy: f32, w: f32) needs { http.Client } {
+    if phase == 0i64 {
+        clear_drag(mut s)
+        s.drag_kind = kind.clone()
+        s.drag_id = id.clone()
+        s.drag_w = w
+        s.drag_dx = 0.0
+        s.drag_dy = 0.0
+        s.selected_card = ""
+        s.confirm = ""
+        if kind == "card" {
+            let from = card_list_of(s.cards, id)
+            s.drag_from_list = from.clone()
+            s.drag_target_list = from
+            s.drag_target_ix = card_index_in_list(s.cards, id)
+        } else {
+            s.drag_target_ix = task_group_index(s.tasks, id)
+        }
+        return
+    }
+    if s.drag_kind.is_empty() || s.drag_id != id || !(s.drag_kind == kind) { return }
+    s.drag_dx = dx
+    s.drag_dy = dy
+    if phase == 1i64 {
+        s.drag_active = drag_started(dx, dy)
+        if s.drag_active {
+            if kind == "card" {
+                compute_card_drop(mut s, dx, dy, w)
+            } else {
+                let src = task_group_index(s.tasks, s.drag_id)
+                let count = task_group_count(s.tasks, s.drag_id)
+                s.drag_target_ix = drop_row_index(src, dy, TASK_H, count, false)
+            }
+        }
+        return
+    }
+    if phase == 2i64 && s.drag_active {
+        if kind == "card" {
+            drop_card_action(mut s)
+        } else {
+            let src = task_group_index(s.tasks, s.drag_id)
+            let count = task_group_count(s.tasks, s.drag_id)
+            let target = drop_row_index(src, dy, TASK_H, count, false)
+            let ordered = reorder_task_group(s.tasks, s.drag_id, target)
+            s.tasks = ordered
+            set_ok(mut s, "Ordine delle task aggiornato in questa finestra. Il server non salva l'ordine delle task: dopo Aggiorna torna quello del server.")
+        }
+    }
+    clear_drag(mut s)
+}
+
+/// Calcola lista e posizione di rilascio per la card trascinata.
+fn compute_card_drop(mut s: AppState, dx: f32, dy: f32, w: f32) {
+    if s.lists.is_empty() || s.drag_from_list.is_empty() { return }
+    let src_list_ix = list_index(s.lists, s.drag_from_list)
+    let tgt_ix = drop_list_index(src_list_ix, dx, w, s.lists.len())
+    let tgt_list = s.lists[tgt_ix.to_u64()].id.clone()
+    let src_in_list = card_index_in_list(s.cards, s.drag_id)
+    let same = tgt_list == s.drag_from_list
+    let target_ids = card_ids_in_list(s.cards, tgt_list)
+    let count = if same { target_ids.len() } else { target_ids.len() + 1u64 }
+    let new_ix = drop_row_index(src_in_list, dy, CARD_H, count, !same)
+    s.drag_target_list = tgt_list
+    s.drag_target_ix = new_ix
+}
+
+/// Salva sul server lo spostamento della card trascinata.
+fn drop_card_action(mut s: AppState) needs { http.Client } {
+    let bid = s.board_id.clone()
+    let target = s.drag_target_list.clone()
+    let card_id = s.drag_id.clone()
+    if target.is_empty() || target == s.drag_from_list {
+        let ids = card_ids_in_list(s.cards, s.drag_from_list)
+        let ordered = reorder_ids(ids, card_id, s.drag_target_ix)
+        let r = try reorder_cards(s.config, s.drag_from_list, ordered)
+        match r {
+            .Ok(_) => {
+                reload_board(mut s, bid)
+                if !s.status_error { set_ok(mut s, "Card riordinata nella lista.") }
+            }
+            .Err(e) => set_error(mut s, e.message())
+        }
+        return
+    }
+    let ids = card_ids_in_list(s.cards, target)
+    let ordered = reorder_ids(ids, card_id, s.drag_target_ix)
+    let at = if s.drag_target_ix < 0i64 { 0i64 } else if s.drag_target_ix > ids.len().to_i64() { ids.len().to_i64() } else { s.drag_target_ix }
+    let r = try move_card(s.config, card_id, target)
+    match r {
+        .Ok(_) => {
+            let r2 = try reorder_cards(s.config, target, ordered)
+            match r2 {
+                .Ok(_) => {}
+                .Err(e) => set_error(mut s, e.message())
+            }
+            reload_board(mut s, bid)
+            if !s.status_error { set_ok(mut s, "Card spostata in «${board_short_name(s, target)}».") }
+        }
+        .Err(e) => set_error(mut s, e.message())
     }
 }

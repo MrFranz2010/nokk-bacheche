@@ -98,6 +98,11 @@ struct MoveCardBody {
 }
 
 @derive(std.Json)
+struct ReorderCardsBody {
+    order: Vec<str>
+}
+
+@derive(std.Json)
 struct CreateListBody {
     name: str
 }
@@ -439,6 +444,11 @@ pub fn move_card(cfg: Config, card_id: str, list_id: str) -> () needs { http.Cli
 /// DELETE /api/v1/cards/{id}: elimina una card.
 pub fn delete_card(cfg: Config, card_id: str) -> () needs { http.Client } fails { ApiError } {
     let _body: OkBody = delete_json(cfg, "/cards/$card_id")?
+}
+
+/// POST /api/v1/lists/{id}/cards/reorder: riordina le card di una lista.
+pub fn reorder_cards(cfg: Config, list_id: str, ordered_ids: Vec<str>) -> () needs { http.Client } fails { ApiError } {
+    let _body: CardsBody = post_json(cfg, "/lists/$list_id/cards/reorder", ReorderCardsBody { order: ordered_ids.clone() })?
 }
 
 // ---------------------------------------------------------------------------

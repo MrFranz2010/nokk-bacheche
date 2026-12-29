@@ -59,8 +59,10 @@ fn calendar_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         border_w: 1.0
                         border: .Some(p.border)
                         pad: ui.Insets.xy(9.0, 7.0)
-                        radius: 0.0
-                        corners: .Sharp
+                        radius: R_MD
+                        corners: .Rounded
+                        animate: true
+                        fade_enter: true
                     })
                     v.col("event-${e.id}", ui.Box { style: box_st, w: .Fill, gap: 4.0 }, |mut v| {
                         let t_st = st_text(mut v, 13.5, ui.FACE_SEMIBOLD, p.text)
@@ -253,6 +255,10 @@ fn tasks_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 v.button_box("filter-1", "Da fare", .Hug, .Hug, st_small(mut v, p, s.task_filter == 1), Msg.TaskFilter(1))
                 v.button_box("filter-2", "Fatte", .Hug, .Hug, st_small(mut v, p, s.task_filter == 2), Msg.TaskFilter(2))
             })
+            if s.drag_active && s.drag_kind == "task" {
+                let hint_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.accent_text)
+                v.text_box("task-drop-hint", "Rilascia per spostare la task in questa posizione.", .Fill, .Hug, hint_st)
+            }
             v.scroll("task-items", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }, |mut v| {
                 if visible.is_empty() {
                     let empty_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
@@ -264,10 +270,31 @@ fn tasks_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         border_w: 1.0
                         border: .Some(if editing && s.task_form_id == t.id { p.accent } else { p.border })
                         pad: ui.Insets.xy(9.0, 7.0)
-                        radius: 0.0
-                        corners: .Sharp
+                        radius: R_MD
+                        corners: .Rounded
+                        animate: true
+                        fade_enter: true
                     })
                     v.col("task-${t.id}", ui.Box { style: box_st, w: .Fill, gap: 4.0 }, |mut v| {
+                        let drag_id = t.id.clone()
+                        let handle_st = st_text(mut v, 12.0, ui.FACE_BOLD, p.text2)
+                        v.row("task-drag-handle", ui.Box { w: .Fill, gap: 4.0, align: .Center }, |mut v| {
+                            v.text("drag-handle", "⋮⋮", handle_st)
+                            let hint_st = st_text(mut v, 10.5, ui.FACE_REGULAR, p.text2)
+                            v.text("drag-hint", "trascina la task", hint_st)
+                            v.space()
+                        })
+                        v.on_input_masked(ui.InputMask.pointer(), |move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                            match ev.kind {
+                                ui.InputKind.Down { button, .. } => {
+                                    if button is .Left { .Send(Msg.DragCard { kind: "task", id: drag_id.clone(), phase: 0i64, dx: 0.0, dy: 0.0, w: 0.0 }) } else { .Pass }
+                                }
+                                ui.InputKind.Move => .Send(Msg.DragCard { kind: "task", id: drag_id.clone(), phase: 1i64, dx: ev.x, dy: ev.y, w: 0.0 })
+                                ui.InputKind.Up { .. } => .Send(Msg.DragCard { kind: "task", id: drag_id.clone(), phase: 2i64, dx: ev.x, dy: ev.y, w: 0.0 })
+                                ui.InputKind.Cancel => .Send(Msg.DragCard { kind: "task", id: drag_id.clone(), phase: 3i64, dx: 0.0, dy: 0.0, w: 0.0 })
+                                _ => .Pass
+                            }
+                        })
                         v.row("top", ui.Box { w: .Fill, gap: 7.0, align: .Start }, |mut v| {
                             let done_st = v.style(ui.Style {
                                 bg: .Some(if t.done { p.accent } else { ui.Color.clear() })
@@ -277,8 +304,8 @@ fn tasks_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 border: .Some(if t.done { p.accent } else { p.border_forte })
                                 color: .Some(if t.done { p.on_accent } else { p.text2 })
                                 pad: ui.Insets.xy(6.0, 3.0)
-                                radius: 0.0
-                                corners: .Sharp
+                                radius: R_MD
+                                corners: .Rounded
                                 font: ui.Font.sized(10.5, ui.FACE_BOLD)
                             })
                             if t.done {

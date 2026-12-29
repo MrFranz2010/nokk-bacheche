@@ -75,8 +75,8 @@ fn settings_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         border_w: 1.0
                         border: .Some(p.border)
                         pad: ui.Insets.xy(8.0, 6.0)
-                        radius: 0.0
-                        corners: .Sharp
+                        radius: R_MD
+                        corners: .Rounded
                     })
                     v.row_ix(i, ui.Box { style: row_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
                         let f_st = st_text(mut v, 13.0, ui.FACE_REGULAR, p.text)

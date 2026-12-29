@@ -62,7 +62,7 @@ test "helpers: valid_time, split_args and workflow labels" {
 }
 
 test "procedures: load list, create, validate, run, delete" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let s = new_state(mt_config())
         http.ClientStubCtrl.on_get("/api/workflows", 200, MT_WF_LIST)
         handle(mut s, Msg.ShowMore(MoreTab.Procedures), mut ui.Cmds.new<Msg>())
@@ -137,7 +137,7 @@ test "procedures: load list, create, validate, run, delete" {
 priv const MT_WF_LIST_SINGLE: str = r##"{"id":"w1","name":"Riepilogo","prompt":"Controlla gli eventi.","schedule_enabled":true,"schedule_time":"08:00","schedule_days":[0,4]}"##
 
 test "shared memory, models and API keys flows" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let s = new_state(mt_config())
 
         // Memoria condivisa.
@@ -238,7 +238,7 @@ test "shared memory, models and API keys flows" {
 }
 
 test "telegram, google calendar, reminders, MCP, export and machine flows" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         let s = new_state(mt_config())
 
         // Telegram.
@@ -508,7 +508,7 @@ test "the Altro section renders every web tab with its controls" {
 }
 
 test "settings save stores web credentials and clears web data when server changes" {
-    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Clipboard.Fake } {
         http.ClientStubCtrl.on_get("/api/v1/jobs", 200, "{\"jobs\":[]}")
         http.ClientStubCtrl.on_get("/api/v1/memory", 200, "{\"memories\":[]}")
         http.ClientStubCtrl.on_get("/api/v1/usage", 200, "{\"date\":\"2026-12-29\",\"input\":0,\"output\":0,\"total\":0,\"requests\":0,\"budget\":0}")

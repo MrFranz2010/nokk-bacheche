@@ -1,8 +1,9 @@
 /// NOKK Bacheche: a native Windows desktop client for the NOKK boards, written in Blood.
 /// `ui` brings the Win32/Direct3D 12/DirectWrite host; `http` brings the HTTP/1.1 client.
+/// `clipboard.c` writes selected agent output to the system clipboard (text only).
 Package {
     name: "nokk-bacheche"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "nokkdesk.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
@@ -14,9 +15,15 @@ Package {
         Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
+    ffi: Ffi {
+        symbols: ["nokk_clipboard_*"]
+        common: Link { c_sources: ["clipboard.c"] }
+        windows: Link { libs: ["user32"] }
+    }
     windows: Windows {
         product: "NOKK Bacheche"
         description: "Interfaccia desktop nativa per le bacheche di NOKK"
         company: "NOKK"
+        icon: "nokk.ico"
     }
 }

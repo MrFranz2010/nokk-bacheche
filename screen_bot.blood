@@ -186,14 +186,13 @@ fn bots_list_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                         border_w: 1.0
                                         border: .Some(if ok_run { p.border } else { p.danger })
                                         pad: ui.Insets.xy(8.0, 6.0)
-                                        radius: 0.0
-                                        corners: .Sharp
+                                        radius: R_MD
+                                        corners: .Rounded
                                     })
                                     v.col("bot-run-$k", ui.Box { style: run_st, w: .Fill, gap: 3.0 }, |mut v| {
                                         let when_st = st_text(mut v, 11.0, ui.FACE_MEDIUM, if ok_run { p.text2 } else { p.danger })
                                         v.text_box("when", "${head(run.at, 16u64)} · ${run.status}", .Fill, .Hug, when_st)
-                                        let txt_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
-                                        render_text(mut v, "txt", if run.text.trim().is_empty() { "(nessun testo)".clone() } else { run.text.clone() }, txt_st)
+                                        selectable_text(mut v, p, s, "bot-run-$k", "txt", if run.text.trim().is_empty() { "(nessun testo)".clone() } else { run.text.clone() })
                                     })
                                     k += 1u64
                                 }
@@ -242,7 +241,7 @@ fn bots_list_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     let exp_lbl = st_text(mut v, 11.0, ui.FACE_MEDIUM, p.text2)
                     v.text("bot-export-lbl", "JSON del bot (selezionalo e copialo)", exp_lbl)
                     let exp_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text)
-                    render_text(mut v, "bot-export", s.bot_export, exp_st)
+                    selectable_text(mut v, p, s, "bot-export", "export", s.bot_export)
                     v.button_box("bot-export-close", "Chiudi JSON", .Hug, .Hug, st_nav(mut v, p, false), Msg.BotExportClose)
                 }
             })
@@ -257,8 +256,8 @@ fn bot_card(s: AppState, p: Palette, b: Bot, mut v: ui.View<Msg>) {
         border_w: 1.0
         border: .Some(if is_active { p.accent } else { p.border })
         pad: ui.Insets.all(10.0)
-        radius: 0.0
-        corners: .Sharp
+        radius: R_MD
+        corners: .Rounded
     })
     v.col("bot-card-${b.id}", ui.Box { style: card_st, w: .Fill, gap: 6.0 }, |mut v| {
         v.row("bot-card-head", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
@@ -447,8 +446,8 @@ fn pipelines_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     border_w: 1.0
                     border: .Some(if pl.status == "error" { p.danger } else { p.border })
                     pad: ui.Insets.all(10.0)
-                    radius: 0.0
-                    corners: .Sharp
+                    radius: R_MD
+                    corners: .Rounded
                 })
                 v.col("pipe-card-${pl.id}", ui.Box { style: card_st, w: .Fill, gap: 6.0 }, |mut v| {
                     v.row("pipe-head", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
@@ -462,7 +461,7 @@ fn pipelines_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     let body_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
                     if !pl.stages.ideas.is_empty() {
                         v.text("pipe-ideas-lbl", "Idee", st_text(mut v, 11.0, ui.FACE_BOLD, p.text2))
-                        render_text(mut v, "pipe-ideas", pl.stages.ideas, body_st)
+                        selectable_text(mut v, p, s, "pipe-ideas", "ideas", pl.stages.ideas)
                     }
                     if !pl.choice.is_empty() {
                         let c_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.accent_text)
@@ -470,19 +469,19 @@ fn pipelines_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     }
                     if !pl.stages.build.is_empty() {
                         v.text("pipe-build-lbl", "Sviluppo", st_text(mut v, 11.0, ui.FACE_BOLD, p.text2))
-                        render_text(mut v, "pipe-build", pl.stages.build, body_st)
+                        selectable_text(mut v, p, s, "pipe-build", "build", pl.stages.build)
                     }
                     if !pl.stages.review.is_empty() {
                         v.text("pipe-review-lbl", "Revisione", st_text(mut v, 11.0, ui.FACE_BOLD, p.text2))
-                        render_text(mut v, "pipe-review", pl.stages.review, body_st)
+                        selectable_text(mut v, p, s, "pipe-review", "review", pl.stages.review)
                     }
                     if !pl.report.is_empty() {
                         v.text("pipe-report-lbl", "Report finale", st_text(mut v, 11.0, ui.FACE_BOLD, p.text2))
-                        render_text(mut v, "pipe-report", pl.report, body_st)
+                        selectable_text(mut v, p, s, "pipe-report", "report", pl.report)
                     }
                     if !pl.error.is_empty() {
                         let e_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.danger)
-                        render_text(mut v, "pipe-error", pl.error, e_st)
+                        selectable_text(mut v, p, s, "pipe-error", "error", pl.error)
                     }
                     if pl.status == "choosing" {
                         v.row("pipe-choose-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {

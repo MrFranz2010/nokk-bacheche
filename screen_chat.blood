@@ -7,20 +7,19 @@ namespace nokkdesk
 // ---------------------------------------------------------------------------
 
 /// Fumetto di un messaggio (utente, NOKK, errore o anteprima).
-fn chat_bubble(mut v: ui.View<Msg>, p: Palette, key: str, who: str, who_color: ui.Color, text: str, border_color: ui.Color) {
+fn chat_bubble(mut v: ui.View<Msg>, p: Palette, s: AppState, key: str, who: str, who_color: ui.Color, text: str, border_color: ui.Color) {
     let box_st = v.style(ui.Style {
         bg: .Some(p.panel_forte)
         border_w: 1.0
         border: .Some(border_color)
         pad: ui.Insets.xy(10.0, 8.0)
-        radius: 0.0
-        corners: .Sharp
+        radius: R_MD
+        corners: .Rounded
     })
     v.col(key, ui.Box { style: box_st, w: .Fill, gap: 4.0 }, |mut v| {
         let who_st = st_text(mut v, 11.0, ui.FACE_BOLD, who_color)
         v.text("who", who, who_st)
-        let txt_st = st_text(mut v, 13.0, ui.FACE_REGULAR, p.text)
-        render_text(mut v, "ln", text, txt_st)
+        selectable_text(mut v, p, s, key, "body", text)
     })
 }
 
@@ -61,7 +60,7 @@ fn chat_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.scroll("chat-messages", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }, |mut v| {
                 if !s.preview_id.is_empty() {
                     let ptitle = "Cronologia · ${short(s.preview_id, 12u64)} · ${job_status_label(s.preview_status)}"
-                    chat_bubble(mut v, p, "preview", ptitle, p.accent_text, s.preview_text, p.accent)
+                    chat_bubble(mut v, p, s, "preview", ptitle, p.accent_text, s.preview_text, p.accent)
                     v.button_box("preview-close", "Chiudi anteprima", .Hug, .Hug, st_nav(mut v, p, false), Msg.ChatPreviewClose)
                 }
                 if s.chat_awaiting {
@@ -70,14 +69,13 @@ fn chat_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                         border_w: 1.0
                         border: .Some(p.danger)
                         pad: ui.Insets.xy(10.0, 8.0)
-                        radius: 0.0
-                        corners: .Sharp
+                        radius: R_MD
+                        corners: .Rounded
                     })
                     v.col("approval", ui.Box { style: box_st, w: .Fill, gap: 5.0 }, |mut v| {
                         let t_st = st_text(mut v, 12.0, ui.FACE_BOLD, p.danger)
                         v.text("approval-title", "NOKK chiede di eseguire un comando", t_st)
-                        let txt_st = st_text(mut v, 13.0, ui.FACE_REGULAR, p.text)
-                        render_text(mut v, "cmd", s.chat_command, txt_st)
+                        selectable_text(mut v, p, s, "approval-cmd", "cmd", s.chat_command)
                         if !s.chat_workspace.is_empty() {
                             let ws_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
                             v.text_box("approval-ws", "Cartella: ${short(s.chat_workspace, 120u64)}", .Fill, .Hug, ws_st)
@@ -91,10 +89,10 @@ fn chat_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 if s.chat_busy {
                     let who: str = if s.chat_awaiting { "NOKK · in attesa di approvazione".clone() } else { "NOKK · sto scrivendo…".clone() }
                     let body: str = if s.chat_partial.is_empty() { "Attendo la risposta dal server…".clone() } else { s.chat_partial.clone() }
-                    chat_bubble(mut v, p, "live", who, p.accent_text, body, p.border)
+                    chat_bubble(mut v, p, s, "live", who, p.accent_text, body, p.border)
                 }
                 if !s.chat_error.is_empty() {
-                    chat_bubble(mut v, p, "chat-error", "Errore", p.danger, s.chat_error, p.danger)
+                    chat_bubble(mut v, p, s, "chat-error", "Errore", p.danger, s.chat_error, p.danger)
                 }
                 for k in 0..s.chat.len() {
                     let m = s.chat[s.chat.len() - 1u64 - k]
@@ -103,7 +101,7 @@ fn chat_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     let who_color = if is_user { p.text2 } else { p.accent_text }
                     let border = if is_user { p.border } else { p.border_forte }
                     let text = if m.content.trim().is_empty() { "(messaggio vuoto)".clone() } else { m.content.clone() }
-                    chat_bubble(mut v, p, "msg-$k", who, who_color, text, border)
+                    chat_bubble(mut v, p, s, "msg-$k", who, who_color, text, border)
                 }
                 if s.chat.is_empty() && !s.chat_busy && s.chat_error.is_empty() && s.preview_id.is_empty() {
                     let hint_st = st_text(mut v, 13.0, ui.FACE_REGULAR, p.text2)

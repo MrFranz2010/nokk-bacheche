@@ -1,0 +1,537 @@
+/// UI refinements: selectable agent output, clipboard copy, drag-and-drop helpers and
+/// layout constants. Pure helpers are tested in `polish_tests.blood`.
+namespace nokkdesk
+
+// ---------------------------------------------------------------------------
+// Clipboard: native text writer (clipboard.c) with a fake layer for tests
+// ---------------------------------------------------------------------------
+
+/// Clipboard writer used when the user copies selected output rows.
+pub service Clipboard {
+    fn write(text: str) -> bool
+}
+
+/// Native Windows implementation (clipboard.c). On other targets it reports failure.
+extern service ClipboardNative {
+    fn write(utf8: [u8]) -> i32 = "nokk_clipboard_write_text"
+}
+
+pub layer Clipboard.Live: Clipboard needs { ClipboardNative } {
+    fn write(text: str) -> bool {
+        let bytes: [u8] = text
+        ClipboardNative.write(bytes) == 1i32
+    }
+}
+
+priv struct FakeClipState {
+    priv last: str
+    priv calls: u64
+}
+
+/// Test controls for the fake clipboard (records what the app would copy).
+pub service Clipboard.TestControl {
+    fn last() -> str
+    fn calls() -> u64
+    fn reset()
+}
+
+/// In-memory clipboard layer for headless tests. It never touches the system clipboard.
+pub layer Clipboard.Fake: Clipboard, Clipboard.TestControl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeClipState>> =
+        std.sync.Shared.new_mutex<FakeClipState>(FakeClipState { last: "", calls: 0u64 })
+
+    fn write(text: str) -> bool {
+        std.sync.Shared.with_mutex<FakeClipState, ()>(state) { mut d =>
+            d.last = text.clone()
+            d.calls += 1u64
+        }
+        true
+    }
+
+    fn last() -> str {
+        std.sync.Shared.with_mutex<FakeClipState, str>(state) { d => d.last.clone() }
+    }
+
+    fn calls() -> u64 {
+        std.sync.Shared.with_mutex<FakeClipState, u64>(state) { d => d.calls }
+    }
+
+    fn reset() {
+        std.sync.Shared.with_mutex<FakeClipState, ()>(state) { mut d =>
+            d.last = ""
+            d.calls = 0u64
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Layout constants shared by the screens
+// ---------------------------------------------------------------------------
+
+/// Altezza riga del testo selezionabile (punti).
+pub const OUT_ROW_H: f32 = 19.0
+/// Caratteri massimi per riga nel testo selezionabile (a capo automatico).
+pub const OUT_WRAP: u64 = 88u64
+/// Altezza fissa di una card nella bacheca (serve al calcolo del rilascio).
+pub const CARD_H: f32 = 56.0
+/// Larghezza indicativa di una card (serve al calcolo della colonna di rilascio).
+pub const CARD_W: f32 = 260.0
+/// Altezza fissa di una riga task (serve al calcolo del rilascio).
+pub const TASK_H: f32 = 56.0
+/// Spazio tra card o task nella stessa colonna.
+pub const ROW_GAP: f32 = 6.0
+/// Spazio tra le colonne della bacheca.
+pub const COL_GAP: f32 = 10.0
+/// Padding interno di una colonna della bacheca.
+pub const COL_PAD: f32 = 8.0
+/// Raggio piccolo (pulsanti compatti, campi, card annidate).
+pub const R_SM: f32 = 8.0
+/// Raggio medio (pannelli, card, pulsanti primari).
+pub const R_MD: f32 = 12.0
+/// Raggio grande (finestra e pannelli principali).
+pub const R_LG: f32 = 16.0
+
+// ---------------------------------------------------------------------------
+// Text measurement helpers
+// ---------------------------------------------------------------------------
+
+fn is_lead(b: u8) -> bool {
+    (b & 0xc0u8) != 0x80u8
+}
+
+/// Numero di caratteri (punti di codice UTF-8) in `s`.
+pub fn char_count(s: str) -> u64 {
+    let b: [u8] = s
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < b.len() {
+        if is_lead(b[i]) { n += 1u64 }
+        i += 1u64
+    }
+    n
+}
+
+/// Primi `k` caratteri di `s`, senza spezzare un carattere UTF-8.
+pub fn take_chars(s: str, k: u64) -> str {
+    let b: [u8] = s
+    let seen: u64 = 0u64
+    let i: u64 = 0u64
+    while i < b.len() {
+        if is_lead(b[i]) {
+            if seen == k { break }
+            seen += 1u64
+        }
+        i += 1u64
+    }
+    std.text.from_utf8_slice(b[0u64..i]) catch { _ => s.clone() }
+}
+
+/// `s` senza i primi `k` caratteri.
+pub fn drop_chars(s: str, k: u64) -> str {
+    let b: [u8] = s
+    let seen: u64 = 0u64
+    let i: u64 = 0u64
+    while i < b.len() {
+        if is_lead(b[i]) {
+            if seen == k { break }
+            seen += 1u64
+        }
+        i += 1u64
+    }
+    std.text.from_utf8_slice(b[i..b.len()]) catch { _ => "".clone() }
+}
+
+priv fn strip_cr(s: str) -> str {
+    let b: [u8] = s
+    if b.len() > 0u64 && b[b.len() - 1u64] == 13u8 {
+        std.text.from_utf8_slice(b[0u64..b.len() - 1u64]) catch { _ => s.clone() }
+    } else {
+        s.clone()
+    }
+}
+
+priv fn words_of(line: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let b: [u8] = line
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= b.len() {
+        let sep = i == b.len() || b[i] == 32u8 || b[i] == 9u8
+        if sep {
+            if i > start {
+                let w: str = std.text.from_utf8_slice(b[start..i]) catch { _ => "" }
+                out.push(w)
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Divide `text` in righe di al massimo `max_chars` caratteri, andando a capo sugli spazi.
+/// Restituisce almeno una riga. Una parola più lunga del limite viene spezzata.
+pub fn wrap_rows(text: str, max_chars: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let cap: u64 = if max_chars < 8u64 { 8u64 } else { max_chars }
+    let lines = split_lines(text)
+    for raw in lines {
+        let line = strip_cr(raw)
+        if line.is_empty() {
+            out.push("".clone())
+            continue
+        }
+        let words = words_of(line)
+        let row: str = ""
+        for w in words {
+            let rest: str = w.clone()
+            loop {
+                if rest.is_empty() { break }
+                let wl = char_count(rest)
+                if wl > cap {
+                    if !row.is_empty() {
+                        out.push(row.clone())
+                        row = ""
+                    }
+                    out.push(take_chars(rest, cap))
+                    rest = drop_chars(rest, cap)
+                    continue
+                }
+                if row.is_empty() {
+                    row = rest.clone()
+                    break
+                }
+                if char_count(row) + 1u64 + wl <= cap {
+                    row.push(" ")
+                    row.push(rest)
+                    break
+                }
+                out.push(row.clone())
+                row = rest.clone()
+                break
+            }
+        }
+        out.push(row.clone())
+    }
+    if out.is_empty() { out.push("".clone()) }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Selection helpers (line rows, shared by chat, bot, procedure and machine output)
+// ---------------------------------------------------------------------------
+
+/// Riga selezionata per una coordinata `y` relativa al blocco di testo.
+pub fn sel_row_at(y: f32, rows: i64) -> i64 {
+    if rows <= 0i64 { return 0i64 }
+    if y <= 0.0 { return 0i64 }
+    let r = std.f32.floor(y / OUT_ROW_H).to_i64()
+    let max = rows - 1i64
+    if r < 0i64 { 0i64 } else if r > max { max } else { r }
+}
+
+/// Estremi ordinati di una selezione (ancora e fuoco).
+pub fn sel_bounds(anchor: i64, focus: i64) -> (i64, i64) {
+    if anchor <= focus { (anchor, focus) } else { (focus, anchor) }
+}
+
+/// Unisce le righe `lo..=hi` con un ritorno a capo (testo da copiare).
+pub fn sel_lines(rows: Vec<str>, lo: i64, hi: i64) -> str {
+    let out: str = ""
+    if rows.is_empty() { return out }
+    let last = rows.len().to_i64() - 1i64
+    let a: i64 = if lo < 0i64 { 0i64 } else if lo > last { last } else { lo }
+    let b: i64 = if hi < 0i64 { 0i64 } else if hi > last { last } else { hi }
+    if a > b { return out }
+    let i = a
+    while i <= b {
+        if i > a { out.push("\n") }
+        out.push(rows[i.to_u64()].clone())
+        i += 1i64
+    }
+    out
+}
+
+/// Testo selezionato in un blocco: righe di `text` comprese tra `anchor` e `focus`.
+pub fn sel_text_of(text: str, anchor: i64, focus: i64) -> str {
+    let rows = wrap_rows(text, OUT_WRAP)
+    let bounds = sel_bounds(anchor, focus)
+    let (lo, hi) = bounds
+    sel_lines(rows, lo, hi)
+}
+
+/// Riga di stato mostrata da `selection_bar` quando c'è una selezione.
+pub fn selection_hint(anchor: i64, focus: i64) -> str {
+    let bounds = sel_bounds(anchor, focus)
+    let (lo, hi) = bounds
+    let n = hi - lo + 1i64
+    if n <= 1i64 { "1 riga selezionata".clone() } else { "$n righe selezionate".clone() }
+}
+
+// ---------------------------------------------------------------------------
+// Drag-and-drop helpers
+// ---------------------------------------------------------------------------
+
+/// Vero quando il puntatore si è spostato abbastanza da iniziare un trascinamento.
+pub fn drag_started(dx: f32, dy: f32) -> bool {
+    std.f32.abs(dx) + std.f32.abs(dy) > 4.0
+}
+
+fn clamp_ix(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Indice di rilascio nella stessa lista: `source_ix` più il numero di righe percorse in verticale.
+pub fn drop_row_index(source_ix: i64, dy: f32, row_h: f32, count: u64, allow_end: bool) -> i64 {
+    let pitch = row_h + ROW_GAP
+    let delta = std.f32.round(dy / pitch).to_i64()
+    let max_ix: i64 = if count == 0u64 {
+        0i64
+    } else if allow_end {
+        count.to_i64()
+    } else {
+        count.to_i64() - 1i64
+    }
+    clamp_ix(source_ix + delta, 0i64, max_ix)
+}
+
+/// Indice della colonna di destinazione: `src_ix` più la distanza orizzontale in colonne.
+pub fn drop_list_index(src_ix: i64, dx: f32, card_w: f32, list_count: u64) -> i64 {
+    if list_count == 0u64 { return 0i64 }
+    let pitch = card_w + COL_PAD * 2.0 + COL_GAP
+    let delta = std.f32.round(dx / pitch).to_i64()
+    clamp_ix(src_ix + delta, 0i64, list_count.to_i64() - 1i64)
+}
+
+/// Ordine con `drag_id` spostato in posizione `target_ix` (0 = in cima, in fondo = ultimo).
+pub fn reorder_ids(ids: Vec<str>, drag_id: str, target_ix: i64) -> Vec<str> {
+    let rest: Vec<str> = Vec.new<str>()
+    for id in ids {
+        if id != drag_id { rest.push(id.clone()) }
+    }
+    let at = clamp_ix(target_ix, 0i64, rest.len().to_i64())
+    let out: Vec<str> = Vec.with_capacity<str>(rest.len() + 1u64)
+    for i in 0..rest.len() + 1u64 {
+        if i.to_i64() == at {
+            out.push(drag_id.clone())
+            if i < rest.len() { out.push(rest[i].clone()) }
+        } else if i < rest.len() {
+            out.push(rest[i].clone())
+        }
+    }
+    out
+}
+
+/// Indici delle card di una lista, in ordine di `position`.
+pub fn card_ids_in_list(cards: Vec<Card>, list_id: str) -> Vec<str> {
+    let ordered = cards_in_list(cards, list_id)
+    let out: Vec<str> = Vec.with_capacity<str>(ordered.len())
+    for c in ordered { out.push(c.id.clone()) }
+    out
+}
+
+/// Indice della lista `list_id` in `lists` (0 se non trovata).
+pub fn list_index(lists: Vec<BoardList>, list_id: str) -> i64 {
+    for i in 0..lists.len() {
+        if lists[i].id == list_id { return i.to_i64() }
+    }
+    0i64
+}
+
+/// Nuovo ordine delle task del gruppo (da fare o fatte) con `drag_id` in `target_ix`.
+/// Le task dell'altro gruppo restano nell'ordine attuale; le da fare restano prima delle fatte.
+pub fn reorder_task_group(tasks: Vec<TaskItem>, drag_id: str, target_ix: i64) -> Vec<TaskItem> {
+    let dragged_done = false
+    let open: Vec<TaskItem> = Vec.new<TaskItem>()
+    let done: Vec<TaskItem> = Vec.new<TaskItem>()
+    for t in tasks {
+        if t.done { done.push(t.clone()) } else { open.push(t.clone()) }
+        if t.id == drag_id { dragged_done = t.done }
+    }
+    let ids: Vec<str> = Vec.new<str>()
+    let group = if dragged_done { done.clone() } else { open.clone() }
+    for t in group { ids.push(t.id.clone()) }
+    let new_ids = reorder_ids(ids, drag_id, target_ix)
+    let ordered: Vec<TaskItem> = Vec.with_capacity<TaskItem>(group.len())
+    for id in new_ids {
+        for t in group {
+            if t.id == id { ordered.push(t.clone()) }
+        }
+    }
+    let out: Vec<TaskItem> = Vec.with_capacity<TaskItem>(open.len() + done.len())
+    if dragged_done {
+        for t in open { out.push(t.clone()) }
+        for t in ordered { out.push(t.clone()) }
+    } else {
+        for t in ordered { out.push(t.clone()) }
+        for t in done { out.push(t.clone()) }
+    }
+    out
+}
+
+/// Numero di task del gruppo (aperte o fatte) a cui appartiene `drag_id`.
+pub fn task_group_count(tasks: Vec<TaskItem>, drag_id: str) -> u64 {
+    let want_done = false
+    let found = false
+    for t in tasks {
+        if t.id == drag_id {
+            want_done = t.done
+            found = true
+        }
+    }
+    if !found { return 0u64 }
+    let n: u64 = 0u64
+    for t in tasks {
+        if t.done == want_done { n += 1u64 }
+    }
+    n
+}
+
+/// Posizione di `drag_id` nel suo gruppo di task (0 se non trovata).
+pub fn task_group_index(tasks: Vec<TaskItem>, drag_id: str) -> i64 {
+    let want_done = false
+    let found = false
+    for t in tasks {
+        if t.id == drag_id {
+            want_done = t.done
+            found = true
+        }
+    }
+    if !found { return 0i64 }
+    let ix: i64 = 0i64
+    let n: i64 = 0i64
+    for t in tasks {
+        if t.done == want_done {
+            if t.id == drag_id { ix = n }
+            n += 1i64
+        }
+    }
+    ix
+}
+
+/// Testo del suggerimento di rilascio per le bacheche.
+pub fn drop_hint_text(s: AppState) -> str {
+    if !s.drag_active { return "".clone() }
+    if s.drag_kind == "task" {
+        return "Rilascia per spostare la task in questa posizione.".clone()
+    }
+    let name = board_short_name(s, s.drag_target_list)
+    let ids = card_ids_in_list(s.cards, s.drag_target_list)
+    if s.drag_target_ix >= ids.len().to_i64() {
+        return "Rilascia in fondo a «$name».".clone()
+    }
+    let at = clamp_ix(s.drag_target_ix, 0i64, ids.len().to_i64() - 1i64)
+    let before = card_title_in(s, ids[at.to_u64()])
+    "Rilascia prima di «${short(before, 40u64)}» in «$name».".clone()
+}
+
+pub fn board_short_name(s: AppState, list_id: str) -> str {
+    for l in s.lists {
+        if l.id == list_id { return short(l.name, 28u64) }
+    }
+    "lista".clone()
+}
+
+fn card_title_in(s: AppState, card_id: str) -> str {
+    for c in s.cards {
+        if c.id == card_id { return c.title.clone() }
+    }
+    "".clone()
+}
+
+// ---------------------------------------------------------------------------
+// Drawing: selectable output, selection bar, loading indicator
+// ---------------------------------------------------------------------------
+
+/// Blocco di testo selezionabile: una riga per elemento, a capo automatico a `OUT_WRAP`
+/// caratteri. Trascinando con il mouse si selezionano le righe (evidenziate in rosso).
+pub fn selectable_text(mut v: ui.View<Msg>, p: Palette, s: AppState, block_id: str, key: str, text: str) {
+    let rows = wrap_rows(text, OUT_WRAP)
+    let n = rows.len()
+    let n_i = n.to_i64()
+    let same = s.sel_id == block_id
+    let bounds = sel_bounds(s.sel_anchor, s.sel_focus)
+    let (lo, hi) = bounds
+    let dragging = s.sel_drag
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 0.0 }, |mut v| {
+        for i in 0..n {
+            let selected = same && i.to_i64() >= lo && i.to_i64() <= hi
+            if selected {
+                let sel_st = v.style(ui.Style {
+                    bg: .Some(p.accent)
+                    color: .Some(p.on_accent)
+                    pad: ui.Insets.xy(5.0, 0.0)
+                    radius: 4.0
+                    font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+                })
+                v.text_box("r-$i", rows[i], .Fill, .Fixed { pt: OUT_ROW_H }, sel_st)
+            } else {
+                let st = v.style(ui.Style {
+                    color: .Some(p.text)
+                    pad: ui.Insets.xy(5.0, 0.0)
+                    font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+                })
+                v.text_box("r-$i", rows[i], .Fill, .Fixed { pt: OUT_ROW_H }, st)
+            }
+        }
+    })
+    let block_for = block_id.clone()
+    let text_for = text.clone()
+    v.on_input_masked(ui.InputMask.pointer(), |move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        match ev.kind {
+            ui.InputKind.Down { button, .. } => {
+                if button is .Left {
+                    let row = sel_row_at(ev.y, n_i)
+                    .Send(Msg.SelDown { block: block_for.clone(), row, count: n_i, text: text_for.clone() })
+                } else {
+                    .Pass
+                }
+            }
+            ui.InputKind.Move => {
+                if dragging && same {
+                    let row = sel_row_at(ev.y, n_i)
+                    .Send(Msg.SelDrag(row))
+                } else {
+                    .Pass
+                }
+            }
+            ui.InputKind.Up { .. } => .Send(Msg.SelRelease),
+            ui.InputKind.Cancel => .Send(Msg.SelRelease),
+            _ => .Pass,
+        }
+    })
+}
+
+/// Barra che compare sopra il contenuto quando c'è testo selezionato.
+pub fn selection_bar(mut v: ui.View<Msg>, p: Palette, s: AppState) {
+    if s.sel_id.is_empty() { return }
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.panel_forte)
+        border_w: 1.0
+        border: .Some(p.accent)
+        pad: ui.Insets.xy(10.0, 6.0)
+        radius: R_MD
+        corners: .Rounded
+        animate: true
+        fade_enter: true
+    })
+    v.row("sel-bar", ui.Box { style: bar_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+        let hint = selection_hint(s.sel_anchor, s.sel_focus)
+        let st = st_text(mut v, 12.5, ui.FACE_MEDIUM, p.accent_text)
+        v.text_box("sel-info", "Testo selezionato · $hint", .Fill, .Hug, st)
+        let keys_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+        v.text("sel-keys", "Ctrl+C copia · Ctrl+A tutto · Esc chiude", keys_st)
+        v.button_box("sel-copy", "Copia", .Hug, .Hug, st_primary(mut v, p), Msg.SelCopy)
+        v.button_box("sel-all", "Seleziona tutto", .Hug, .Hug, st_small(mut v, p, false), Msg.SelAll)
+        v.button_box("sel-clear", "Deseleziona", .Hug, .Hug, st_small(mut v, p, false), Msg.SelClear)
+    })
+}
+
+/// Piccolo indicatore di caricamento (arco che gira, animato dal motore grafico).
+pub fn loading_row(mut v: ui.View<Msg>, p: Palette, key: str, label: str) {
+    v.row(key, ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+        ui.kit.spinner(mut v, "spin", 14.0, p.accent_text)
+        let st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+        v.text("lbl", label, st)
+    })
+}

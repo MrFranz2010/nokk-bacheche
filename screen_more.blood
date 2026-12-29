@@ -148,8 +148,8 @@ fn more_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             border_w: 1.0
             border: .Some(p.border)
             pad: ui.Insets.all(10.0)
-            radius: 0.0
-            corners: .Sharp
+            radius: R_MD
+            corners: .Rounded
         })
         v.col("more-tabs", ui.Box { style: side_st, w: .Fixed { pt: 190.0 }, h: .Fill, gap: 5.0 }, |mut v| {
             let lbl_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.text2)
@@ -249,7 +249,7 @@ fn procedures_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         return
     }
     for w in s.workflows {
-        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.all(10.0), radius: 0.0, corners: .Sharp })
+        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.all(10.0), radius: R_MD, corners: .Rounded })
         v.col("wf-card-${w.id}", ui.Box { style: card_st, w: .Fill, gap: 5.0 }, |mut v| {
             let name_st = st_text(mut v, 14.5, ui.FACE_SEMIBOLD, p.text)
             v.text_box("name", short(w.name, 80u64), .Fill, .Hug, name_st)
@@ -267,7 +267,7 @@ fn procedures_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 if w.last_result is .Some(res) {
                     if !res.trim().is_empty() {
                         let r_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text)
-                        render_text(mut v, "last-result", head(res, 400u64), r_st)
+                        selectable_text(mut v, p, s, "wf-last-result", "last-result", head(res, 400u64))
                     }
                 }
             }
@@ -314,7 +314,7 @@ fn shared_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         return
     }
     for m in s.shared_memories {
-        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(if m.id == s.shared_edit_id { p.accent } else { p.border }), pad: ui.Insets.xy(9.0, 7.0), radius: 0.0, corners: .Sharp })
+        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(if m.id == s.shared_edit_id { p.accent } else { p.border }), pad: ui.Insets.xy(9.0, 7.0), radius: R_MD, corners: .Rounded })
         v.col("shared-card-${m.id}", ui.Box { style: card_st, w: .Fill, gap: 5.0 }, |mut v| {
             let txt_st = st_text(mut v, 13.0, ui.FACE_REGULAR, p.text)
             v.text_box("text", m.text, .Fill, .Hug, txt_st)
@@ -422,7 +422,7 @@ fn apikeys_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         return
     }
     for k in s.api_keys.keys {
-        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.xy(9.0, 7.0), radius: 0.0, corners: .Sharp })
+        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.xy(9.0, 7.0), radius: R_MD, corners: .Rounded })
         v.col("apikey-card-${k.id}", ui.Box { style: card_st, w: .Fill, gap: 5.0 }, |mut v| {
             let name_st = st_text(mut v, 13.5, ui.FACE_SEMIBOLD, p.text)
             v.text_box("name", k.name, .Fill, .Hug, name_st)
@@ -574,7 +574,7 @@ fn mcp_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         return
     }
     for srv in s.mcp_servers {
-        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.xy(9.0, 7.0), radius: 0.0, corners: .Sharp })
+        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.xy(9.0, 7.0), radius: R_MD, corners: .Rounded })
         v.col("mcp-card-${srv.name}", ui.Box { style: card_st, w: .Fill, gap: 5.0 }, |mut v| {
             let name_st = st_text(mut v, 13.5, ui.FACE_SEMIBOLD, p.text)
             let state: str = if srv.enabled { "attivo".clone() } else { "disattivato".clone() }
@@ -613,7 +613,7 @@ fn plugins_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         return
     }
     for pl in s.plugins.installed {
-        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.xy(9.0, 7.0), radius: 0.0, corners: .Sharp })
+        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.xy(9.0, 7.0), radius: R_MD, corners: .Rounded })
         v.row("plugin-${pl.name}", ui.Box { style: card_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
             let name_st = st_text(mut v, 13.5, ui.FACE_SEMIBOLD, p.text)
             v.text_box("name", pl.name, .Fill, .Hug, name_st)
@@ -670,7 +670,7 @@ fn machine_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             let lbl_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.text2)
             v.text("machine-out-lbl", "RISULTATO", lbl_st)
             let out_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text)
-            render_text(mut v, "machine-out", s.machine_output, out_st)
+            selectable_text(mut v, p, s, "machine-out", "out", s.machine_output)
         })
     }
 }

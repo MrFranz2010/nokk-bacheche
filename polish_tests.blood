@@ -1,0 +1,63 @@
+namespace nokkdesk
+
+priv fn p_card(id: str, list_id: str, title: str, position: i64) -> Card {
+    Card { id: id.clone(), list_id: list_id.clone(), title: title.clone(), position, done: false }
+}
+
+priv fn p_task(id: str, title: str, done: bool) -> TaskItem {
+    TaskItem { id: id.clone(), title: title.clone(), done, priority: 1i64 }
+}
+
+test "selection helpers keep ordered bounds and text" {
+    let bounds = sel_bounds(3i64, 1i64)
+    let (lo, hi) = bounds
+    assert lo == 1i64
+    assert hi == 3i64
+    let text = "prima riga\nseconda riga"
+    let copied = sel_text_of(text, 0i64, 1i64)
+    assert copied == "prima riga\nseconda riga"
+    assert selection_hint(0i64, 2i64) == "3 righe selezionate"
+}
+
+test "drag helpers compute thresholds and indices" {
+    assert drag_started(5.0, 0.0)
+    assert !drag_started(1.0, 1.0)
+    assert drop_row_index(1i64, 124.0, 56.0, 4u64, false) == 3i64
+    assert drop_list_index(0i64, 300.0, 260.0, 3u64) == 1i64
+    let ids: Vec<str> = ["a", "b", "c"]
+    let reordered = reorder_ids(ids, "b", 0i64)
+    assert reordered.len() == 3u64
+    assert reordered[0] == "b"
+    assert reordered[1] == "a"
+    assert reordered[2] == "c"
+}
+
+test "card and task helpers group and order items" {
+    let cards: Vec<Card> = [p_card("c2", "l1", "Seconda", 1i64), p_card("c1", "l1", "Prima", 0i64), p_card("c3", "l2", "Altra", 0i64)]
+    let ids = card_ids_in_list(cards, "l1")
+    assert ids.len() == 2u64
+    assert ids[0] == "c1"
+    assert ids[1] == "c2"
+    assert card_list_of(cards, "c3") == "l2"
+    assert card_index_in_list(cards, "c2") == 1i64
+
+    let lists: Vec<BoardList> = [BoardList { id: "l1", name: "Da fare", position: 0i64 }, BoardList { id: "l2", name: "Fatte", position: 1i64 }]
+    assert list_index(lists, "l2") == 1i64
+
+    let tasks: Vec<TaskItem> = [p_task("t1", "Prima", false), p_task("t2", "Fatta", true), p_task("t3", "Seconda", false)]
+    assert task_group_count(tasks, "t1") == 2u64
+    assert task_group_index(tasks, "t3") == 1i64
+    let reordered = reorder_task_group(tasks, "t3", 0i64)
+    assert reordered[0].id == "t3"
+    assert reordered[1].id == "t1"
+    assert reordered[2].id == "t2"
+}
+
+test "clipboard fake records copied text" {
+    provide { Clipboard.Fake } {
+        Clipboard.TestControl.reset()
+        assert Clipboard.write("testo copiato")
+        assert Clipboard.TestControl.last() == "testo copiato"
+        assert Clipboard.TestControl.calls() == 1u64
+    }
+}
