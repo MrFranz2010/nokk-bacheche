@@ -1,0 +1,541 @@
+namespace nokkdesk
+
+priv const MT_WF_LIST: str = r##"{"workflows":[{"id":"w1","name":"Riepilogo","prompt":"Controlla gli eventi.","schedule_enabled":true,"schedule_time":"08:00","schedule_days":[0,4],"last_run":null,"last_status":null,"last_result":null}]}"##
+
+priv const MT_SHARED_LIST: str = r##"{"memories":[{"id":"m1","text":"Franz sviluppa NOKK.","created_at":1.0,"updated_at":1.0}]}"##
+
+priv const MT_MODELS: str = r##"{"current":"gemma4:e2b-8k","models":["gemma4:e2b-8k","llama3:8b"],"source":"nokk","suggested":"gemma4:e2b-8k","first_start":false,"tip":"Suggerimento utile."}"##
+
+priv const MT_CONFIG: str = r##"{"provider":"ollama","model":"gemma4:e2b-8k","configured":true,"base_url":"","suggested_model":"gemma4:e2b-8k","configured_providers":["ollama"],"workspace":"/x","system_prompt":"","terminal_enabled":false,"notifications_enabled":false,"briefing_enabled":false,"weather_enabled":false,"weather_city":""}"##
+
+priv const MT_APIKEYS: str = r##"{"enabled":true,"keys":[{"id":"k1","name":"Estensione","hint":"abcd","created_at":"2026-12-01T10:00:00"}]}"##
+
+priv const MT_TELEGRAM: str = r##"{"configured":true,"bot_username":"nokk_bot","authorized_chats":1,"reminder_enabled":true,"reminder_time":"07:00"}"##
+
+priv const MT_GOOGLE: str = r##"{"configured":true,"connected":false,"client_id":"cid","calendar_id":"primary","account":"","redirect_uri":"http://127.0.0.1:8765/oauth/google/callback","scope":"x"}"##
+
+priv const MT_MCP: str = r##"{"servers":[{"name":"playwright","command":"npx","args":["-y","@playwright/mcp@latest"],"enabled":true,"env_keys":[]}]}"##
+
+priv const MT_SYSTEM: str = r##"{"operating_system":"Windows 11","python_version":"3.12.1","processor_count":8,"memory_total":17179869184,"memory_available":8589934592,"memory_used_percent":50.0,"disk_total":500000000000,"disk_free":250000000000,"uptime_seconds":7200,"load_average":null,"cpu_temperature_c":45.0,"battery":null}"##
+
+priv const MT_PLUGINS: str = r##"{"store_dir":"/x","sources":[],"marketplaces":[],"installed":[{"name":"demo","version":"1.0.0"}],"update_count":0,"error":""}"##
+
+priv fn mt_config() -> Config {
+    Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "Franz", theme: "blood", web_user: "nokk", web_password: "password" }
+}
+
+priv fn mt_body_of(r: http.ClientRequest) -> str {
+    match r.body {
+        http.ClientBody.Json { data } => data.clone()
+        http.ClientBody.Empty => ""
+        _ => ""
+    }
+}
+
+priv fn mt_post_body(url: str) -> str needs { http.ClientStubCtrl } {
+    let seen = http.ClientStubCtrl.requests()
+    let out: str = ""
+    for r in seen {
+        if r.method == http.Method.Post && r.url == url { out = mt_body_of(r.clone()) }
+    }
+    out
+}
+
+test "helpers: valid_time, split_args and workflow labels" {
+    assert valid_time("07:30")
+    assert valid_time("00:00")
+    assert valid_time("23:59")
+    assert !valid_time("7:30")
+    assert !valid_time("25:00")
+    assert !valid_time("07-30")
+    let args = split_args(" -y  @playwright/mcp@latest ")
+    assert args.len() == 2u64
+    assert args[0u64] == "-y"
+    assert args[1u64] == "@playwright/mcp@latest"
+    assert workflow_days_label([0i64, 4i64]) == "Lun Ven"
+    assert workflow_days_label([]) == "Tutti i giorni"
+    let w = Workflow { name: "x".clone(), schedule_enabled: true, schedule_time: "08:00".clone(), schedule_days: [1i64] }
+    assert workflow_schedule_label(w).contains("Mar")
+    assert workflow_schedule_label(w).contains("08:00")
+    let off = Workflow { name: "y".clone() }
+    assert workflow_schedule_label(off) == "Solo manuale"
+}
+
+test "procedures: load list, create, validate, run, delete" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = new_state(mt_config())
+        http.ClientStubCtrl.on_get("/api/workflows", 200, MT_WF_LIST)
+        handle(mut s, Msg.ShowMore(MoreTab.Procedures), mut ui.Cmds.new<Msg>())
+        assert s.screen is .More
+        assert s.more_tab is .Procedures
+        assert !s.status_error
+        assert s.workflows.len() == 1u64
+        assert s.workflows[0u64].name == "Riepilogo"
+        assert s.workflows[0u64].schedule_days.len() == 2u64
+        assert s.status.contains("Procedure aggiornate")
+        assert more_title(s) == "Procedure salvate"
+
+        // Validazione.
+        handle(mut s, Msg.WfNew, mut ui.Cmds.new<Msg>())
+        assert s.wf_edit_open
+        handle(mut s, Msg.WfSave, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("nome")
+        handle(mut s, Msg.WfName("Nuova"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.WfPrompt("Fai qualcosa"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.WfSchedToggle, mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.WfSchedTime("08:00"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.WfDay(1), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.WfDay(4), mut ui.Cmds.new<Msg>())
+        assert s.wf_sched_days.len() == 2u64
+
+        // Salvataggio.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/workflows", 200, r##"{"workflows":[{"id":"w2","name":"Nuova","prompt":"Fai qualcosa","schedule_enabled":true,"schedule_time":"08:00","schedule_days":[1,4]},{"id":"w1","name":"Riepilogo","prompt":"Controlla gli eventi.","schedule_enabled":true,"schedule_time":"08:00","schedule_days":[0,4]}]}"##)
+        handle(mut s, Msg.WfSave, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("salvata")
+        assert !s.wf_edit_open
+        assert s.workflows.len() == 2u64
+        let save_body = mt_post_body("http://127.0.0.1:8765/api/workflows")
+        assert save_body.contains("\"action\":\"save\"")
+        assert save_body.contains("\"id\":null")
+        assert save_body.contains("\"name\":\"Nuova\"")
+        assert save_body.contains("\"schedule_enabled\":true")
+        assert save_body.contains("\"schedule_time\":\"08:00\"")
+        assert save_body.contains("\"schedule_days\":[1,4]")
+
+        // Esegui ora.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/workflows/run", 200, "{\"ok\":true,\"status\":\"running\",\"id\":\"w1\"}")
+        handle(mut s, Msg.WfRun("w1"), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("avviata")
+        assert mt_post_body("http://127.0.0.1:8765/api/workflows/run") == "{\"id\":\"w1\"}"
+
+        // Elimina con conferma.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/workflows", 200, "{\"workflows\":[$MT_WF_LIST_SINGLE]}")
+        handle(mut s, Msg.Confirm("wf:w2"), mut ui.Cmds.new<Msg>())
+        assert s.confirm == "wf:w2"
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.confirm == ""
+        assert s.workflows.len() == 1u64
+        assert s.status.contains("eliminata")
+        assert mt_post_body("http://127.0.0.1:8765/api/workflows") == "{\"action\":\"delete\",\"id\":\"w2\"}"
+
+        // Accesso web richiesto.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/workflows", 401, "{\"error\":\"Accesso richiesto: esegui il login.\"}")
+        handle(mut s, Msg.MoreRefresh, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("accesso web")
+    }
+}
+
+priv const MT_WF_LIST_SINGLE: str = r##"{"id":"w1","name":"Riepilogo","prompt":"Controlla gli eventi.","schedule_enabled":true,"schedule_time":"08:00","schedule_days":[0,4]}"##
+
+test "shared memory, models and API keys flows" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = new_state(mt_config())
+
+        // Memoria condivisa.
+        http.ClientStubCtrl.on_get("/api/memories", 200, MT_SHARED_LIST)
+        handle(mut s, Msg.ShowMore(MoreTab.SharedMemory), mut ui.Cmds.new<Msg>())
+        assert s.shared_memories.len() == 1u64
+        assert s.shared_memories[0u64].text == "Franz sviluppa NOKK."
+        assert s.status.contains("Memoria condivisa aggiornata")
+        handle(mut s, Msg.SharedAdd, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("ricordo")
+        handle(mut s, Msg.SharedInput("Nuovo ricordo".clone()), mut ui.Cmds.new<Msg>())
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/memories", 200, "{\"ok\":true,\"already_saved\":false,\"memories\":[{\"id\":\"m1\",\"text\":\"Franz sviluppa NOKK.\"},{\"id\":\"m2\",\"text\":\"Nuovo ricordo\"}]}")
+        handle(mut s, Msg.SharedAdd, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.shared_memories.len() == 2u64
+        assert s.shared_input == ""
+        assert mt_post_body("http://127.0.0.1:8765/api/memories") == "{\"action\":\"save\",\"text\":\"Nuovo ricordo\"}"
+        handle(mut s, Msg.SharedEditStart("m1"), mut ui.Cmds.new<Msg>())
+        assert s.shared_edit_id == "m1"
+        assert s.shared_input == "Franz sviluppa NOKK."
+        handle(mut s, Msg.SharedInput("Aggiornato".clone()), mut ui.Cmds.new<Msg>())
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/memories", 200, "{\"ok\":true,\"memories\":[{\"id\":\"m1\",\"text\":\"Aggiornato\"},{\"id\":\"m2\",\"text\":\"Nuovo ricordo\"}]}")
+        handle(mut s, Msg.SharedSave, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.shared_edit_id == ""
+        assert s.shared_input == ""
+        assert s.shared_memories[0u64].text == "Aggiornato"
+        assert mt_post_body("http://127.0.0.1:8765/api/memories").contains("\"action\":\"update\"")
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/memories", 200, "{\"ok\":true,\"memories\":[{\"id\":\"m2\",\"text\":\"Nuovo ricordo\"}]}")
+        handle(mut s, Msg.Confirm("shared:m1"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.confirm == ""
+        assert s.shared_memories.len() == 1u64
+        assert s.status.contains("eliminato")
+
+        // Modelli.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/config", 200, MT_CONFIG)
+        http.ClientStubCtrl.on_get("/api/models", 200, MT_MODELS)
+        handle(mut s, Msg.ShowMore(MoreTab.Models), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.web_config.provider == "ollama"
+        assert s.web_config.configured
+        assert s.web_config.configured_providers.len() == 1u64
+        assert s.model_catalog.models.len() == 2u64
+        assert s.model_input == "gemma4:e2b-8k"
+        handle(mut s, Msg.ModelPick("llama3:8b".clone()), mut ui.Cmds.new<Msg>())
+        assert s.model_input == "llama3:8b"
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/config", 200, "{\"provider\":\"ollama\",\"model\":\"llama3:8b\",\"configured\":true}")
+        http.ClientStubCtrl.on_post("/api/models", 200, r##"{"current":"llama3:8b","models":["gemma4:e2b-8k","llama3:8b"],"source":"nokk","suggested":"gemma4:e2b-8k","first_start":false,"tip":"Suggerimento utile."}"##)
+        handle(mut s, Msg.ModelSave, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("aggiornato")
+        assert s.web_config.model == "llama3:8b"
+        assert s.model_catalog.current == "llama3:8b"
+        assert mt_post_body("http://127.0.0.1:8765/api/models") == "{\"model\":\"llama3:8b\"}"
+
+        // Chiavi API.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/api-keys", 200, MT_APIKEYS)
+        handle(mut s, Msg.ShowMore(MoreTab.ApiKeys), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.api_keys.enabled
+        assert s.api_keys.keys.len() == 1u64
+        assert s.api_keys.keys[0u64].name == "Estensione"
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/api-keys", 200, "{\"ok\":true,\"key\":\"nokk_segreta\",\"id\":\"k2\",\"name\":\"Script\",\"hint\":\"xyz\"}")
+        http.ClientStubCtrl.on_get("/api/api-keys", 200, "{\"enabled\":true,\"keys\":[{\"id\":\"k1\",\"name\":\"Estensione\",\"hint\":\"abcd\",\"created_at\":\"2026-12-01T10:00:00\"},{\"id\":\"k2\",\"name\":\"Script\",\"hint\":\"xyz\",\"created_at\":\"2026-12-29T10:00:00\"}]}")
+        handle(mut s, Msg.ApiKeyCreate, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.api_key_new == "nokk_segreta"
+        assert s.api_keys.keys.len() == 2u64
+        assert mt_post_body("http://127.0.0.1:8765/api/api-keys") == "{\"action\":\"create\",\"name\":\"Chiave API\"}"
+        handle(mut s, Msg.ApiKeyName("Script".clone()), mut ui.Cmds.new<Msg>())
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/api-keys", 200, "{\"ok\":true,\"enabled\":false,\"keys\":[{\"id\":\"k1\",\"name\":\"Estensione\",\"hint\":\"abcd\"}]}")
+        handle(mut s, Msg.ApiKeyToggle, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert !s.api_keys.enabled
+        assert s.status.contains("disattivata")
+        assert mt_post_body("http://127.0.0.1:8765/api/api-keys") == "{\"action\":\"set_enabled\",\"enabled\":false}"
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/api-keys", 200, "{\"ok\":true,\"enabled\":false,\"keys\":[]}")
+        handle(mut s, Msg.Confirm("apikey:k1"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.confirm == ""
+        assert s.api_keys.keys.is_empty()
+        assert s.status.contains("revocata")
+        assert mt_post_body("http://127.0.0.1:8765/api/api-keys") == "{\"action\":\"revoke\",\"id\":\"k1\"}"
+    }
+}
+
+test "telegram, google calendar, reminders, MCP, export and machine flows" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = new_state(mt_config())
+
+        // Telegram.
+        http.ClientStubCtrl.on_get("/api/telegram", 200, MT_TELEGRAM)
+        handle(mut s, Msg.ShowMore(MoreTab.Telegram), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.telegram.configured
+        assert s.telegram.bot_username == "nokk_bot"
+        assert s.telegram_time == "07:00"
+        handle(mut s, Msg.TelegramConnect, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("token")
+        handle(mut s, Msg.TelegramToken("123:abc".clone()), mut ui.Cmds.new<Msg>())
+        http.ClientStubCtrl.on_post("/api/telegram", 200, "{\"ok\":true,\"bot_username\":\"nokk_bot\"}")
+        handle(mut s, Msg.TelegramConnect, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.telegram_token == ""
+        assert s.status.contains("collegato")
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/telegram", 200, "{\"code\":\"123456\",\"expires_in\":600}")
+        handle(mut s, Msg.TelegramPair, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.telegram_pair_code == "123456"
+        assert s.status.contains("/pair 123456")
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/telegram", 200, "{\"ok\":true}")
+        http.ClientStubCtrl.on_get("/api/telegram", 200, "{\"configured\":true,\"bot_username\":\"nokk_bot\",\"authorized_chats\":1,\"reminder_enabled\":false,\"reminder_time\":\"07:30\"}")
+        handle(mut s, Msg.TelegramReminderToggle, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert !s.telegram.reminder_enabled
+        assert s.status.contains("disattivato")
+        assert mt_post_body("http://127.0.0.1:8765/api/telegram") == "{\"action\":\"reminder\",\"enabled\":false,\"time\":\"07:00\"}"
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/telegram", 200, "{\"ok\":true}")
+        http.ClientStubCtrl.on_get("/api/telegram", 200, "{\"configured\":false,\"bot_username\":\"\",\"authorized_chats\":0,\"reminder_enabled\":true,\"reminder_time\":\"07:00\"}")
+        handle(mut s, Msg.Confirm("telegram"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.confirm == ""
+        assert !s.telegram.configured
+        assert s.status.contains("scollegato")
+
+        // Google Calendar.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/google-calendar", 200, MT_GOOGLE)
+        http.ClientStubCtrl.on_post("/api/google-calendar", 200, "{\"configured\":true,\"connected\":false,\"client_id\":\"cid\",\"calendar_id\":\"primary\",\"account\":\"\",\"redirect_uri\":\"http://127.0.0.1:8765/oauth/google/callback\",\"scope\":\"x\"}")
+        handle(mut s, Msg.ShowMore(MoreTab.Google), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.google.configured
+        assert s.google_client_id == "cid"
+        handle(mut s, Msg.GoogleSecret("segreta".clone()), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.GoogleSave, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("salvate")
+        assert s.google_client_secret == ""
+        let g_body = mt_post_body("http://127.0.0.1:8765/api/google-calendar")
+        assert g_body.contains("\"action\":\"save\"")
+        assert g_body.contains("\"client_id\":\"cid\"")
+        assert g_body.contains("\"client_secret\":\"segreta\"")
+        assert g_body.contains("\"calendar_id\":\"primary\"")
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/google-calendar", 200, "{\"configured\":true,\"connected\":false,\"client_id\":\"cid\",\"calendar_id\":\"primary\"}")
+        handle(mut s, Msg.Confirm("google"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.confirm == ""
+        assert s.status.contains("disconnesso")
+
+        // Promemoria rapido.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/reminders", 200, "{\"ok\":true,\"label\":\"domani alle 10\",\"item\":{\"title\":\"Riunione\"}}")
+        handle(mut s, Msg.ShowMore(MoreTab.Reminders), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ReminderInput("Riunione domani alle 10".clone()), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ReminderSave, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.reminder_input == ""
+        assert s.status.contains("Promemoria salvato")
+        assert s.status.contains("Riunione")
+        assert mt_post_body("http://127.0.0.1:8765/api/reminders") == "{\"text\":\"Riunione domani alle 10\"}"
+
+        // MCP.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/mcp", 200, MT_MCP)
+        handle(mut s, Msg.ShowMore(MoreTab.Mcp), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.mcp_servers.len() == 1u64
+        assert s.mcp_servers[0u64].args.len() == 2u64
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/mcp", 200, "{\"servers\":[{\"name\":\"playwright\",\"command\":\"npx\",\"args\":[\"-y\",\"@playwright/mcp@latest\"],\"enabled\":true,\"env_keys\":[]},{\"name\":\"fs\",\"command\":\"npx\",\"args\":[\"-y\",\"@x/y\"],\"enabled\":true,\"env_keys\":[]}]}")
+        handle(mut s, Msg.McpName("fs".clone()), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.McpCommand("npx".clone()), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.McpArgs("-y @x/y".clone()), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.McpAdd, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.mcp_servers.len() == 2u64
+        assert s.mcp_name == ""
+        let mcp_body = mt_post_body("http://127.0.0.1:8765/api/mcp")
+        assert mcp_body.contains("\"action\":\"add\"")
+        assert mcp_body.contains("\"name\":\"fs\"")
+        assert mcp_body.contains("\"command\":\"npx\"")
+        assert mcp_body.contains("\"args\":[\"-y\",\"@x/y\"]")
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/mcp", 200, "{\"ok\":true,\"tools\":[\"navigate\",\"click\"],\"error\":\"\"}")
+        handle(mut s, Msg.McpTest("playwright"), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.mcp_test_result.contains("navigate, click")
+        assert mt_post_body("http://127.0.0.1:8765/api/mcp") == "{\"action\":\"test\",\"name\":\"playwright\"}"
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/mcp", 200, "{\"servers\":[{\"name\":\"playwright\",\"command\":\"npx\",\"args\":[\"-y\",\"@playwright/mcp@latest\"],\"enabled\":true,\"env_keys\":[]},{\"name\":\"fs\",\"command\":\"npx\",\"args\":[\"-y\",\"@x/y\"],\"enabled\":true,\"env_keys\":[]}]}")
+        handle(mut s, Msg.McpAddPlaywright, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("Esiste già")
+        assert s.mcp_servers.len() == 2u64
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/mcp", 200, "{\"servers\":[]}")
+        handle(mut s, Msg.Confirm("mcp:fs"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.confirm == ""
+        assert s.mcp_servers.is_empty()
+        assert s.status.contains("rimosso")
+
+        // Export: backup JSON e calendario .ics salvati con MemFs.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/export", 200, "{\"version\":1,\"boards\":[]}")
+        http.ClientStubCtrl.on_get("/api/calendar.ics", 200, "BEGIN:VCALENDAR\r\nEND:VCALENDAR")
+        handle(mut s, Msg.ShowMore(MoreTab.Export), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ExportBackup, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.export_status.contains("nokk-backup.json")
+        let backup = std.sys.Fs.read_text("nokk-backup.json")?
+        assert backup.contains("\"version\":1")
+        handle(mut s, Msg.ExportIcs, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.export_status.contains("nokk-calendario.ics")
+        let ics = std.sys.Fs.read_text("nokk-calendario.ics")?
+        assert ics.contains("BEGIN:VCALENDAR")
+
+        // Macchina.
+        http.ClientStubCtrl.on_get("/api/system", 200, MT_SYSTEM)
+        handle(mut s, Msg.ShowMore(MoreTab.Machine), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.system.operating_system == "Windows 11"
+        assert s.system.processor_count == 8i64
+        assert s.system.memory_used_percent == .Some(50.0)
+        http.ClientStubCtrl.on_post("/api/machine", 200, "{\"ok\":true,\"action\":\"processes\",\"output\":\"PID NAME\\n1 init\",\"message\":\"\"}")
+        handle(mut s, Msg.MachineAction("processes".clone()), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.machine_output.contains("PID NAME")
+        assert mt_post_body("http://127.0.0.1:8765/api/machine") == "{\"action\":\"processes\"}"
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/machine", 200, "{\"ok\":true,\"action\":\"lock\",\"message\":\"Schermo bloccato.\",\"output\":\"\"}")
+        handle(mut s, Msg.Confirm("lock"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.confirm == ""
+        assert s.machine_output == "Schermo bloccato."
+        assert s.status.contains("Schermo bloccato")
+    }
+}
+
+fn mt_ui_state(tab: MoreTab) -> AppState {
+    let s = new_state(mt_config())
+    s.screen = Screen.More
+    s.more_tab = tab
+    s.workflows.push(Workflow { id: "w1".clone(), name: "Riepilogo".clone(), prompt: "Controlla gli eventi.".clone(), schedule_enabled: true, schedule_time: "08:00".clone(), schedule_days: [0i64], last_status: .None, last_run: .None, last_result: .None })
+    s.shared_memories.push(SharedMemory { id: "m1".clone(), text: "Franz sviluppa NOKK.".clone() })
+    s.web_config = WebConfig { provider: "ollama".clone(), model: "gemma4:e2b-8k".clone(), configured: true, suggested_model: "gemma4".clone(), configured_providers: ["ollama".clone()] }
+    s.model_catalog = ModelCatalog { current: "gemma4:e2b-8k".clone(), models: ["gemma4:e2b-8k".clone(), "llama3:8b".clone()], source: "nokk".clone(), suggested: "gemma4".clone(), tip: "Consiglio.".clone() }
+    s.model_input = "gemma4:e2b-8k".clone()
+    s.api_keys = ApiKeysStatus { enabled: true, keys: [ApiKeyInfo { id: "k1".clone(), name: "Estensione".clone(), hint: "abcd".clone(), created_at: "2026-12-01T10:00:00".clone() }] }
+    s.api_key_new = "nokk_nuova".clone()
+    s.telegram = TelegramStatus { configured: true, bot_username: "nokk_bot".clone(), authorized_chats: 1, reminder_enabled: true, reminder_time: "07:00".clone() }
+    s.telegram_time = "07:00".clone()
+    s.telegram_pair_code = "123456".clone()
+    s.google = GoogleStatus { configured: true, connected: false, client_id: "cid".clone(), calendar_id: "primary".clone(), redirect_uri: "http://127.0.0.1:8765/oauth/google/callback".clone() }
+    s.google_client_id = "cid".clone()
+    s.mcp_servers.push(McpServerInfo { name: "playwright".clone(), command: "npx".clone(), args: ["-y".clone(), "@playwright/mcp@latest".clone()], enabled: true, env_keys: Vec.new<str>() })
+    s.plugins = PluginsSnapshot { installed: [PluginInfo { name: "demo".clone(), version: "1.0.0".clone() }], update_count: 0, error: "" }
+    s.system = SystemStatus { operating_system: "Windows 11".clone(), python_version: "3.12.1".clone(), processor_count: 8, memory_total: .Some(17179869184), memory_available: .Some(8589934592), memory_used_percent: .Some(50.0), disk_total: 500000000000, disk_free: 250000000000, uptime_seconds: .Some(7200), cpu_temperature_c: .Some(45.0) }
+    s.machine_output = "PID NAME\n1 init".clone()
+    s.export_status = "Backup salvato.".clone()
+    s
+}
+
+test "the Altro section renders every web tab with its controls" {
+    let tabs = [MoreTab.Procedures, MoreTab.SharedMemory, MoreTab.Models, MoreTab.ApiKeys, MoreTab.Telegram, MoreTab.Google, MoreTab.Reminders, MoreTab.Mcp, MoreTab.Plugins, MoreTab.Machine, MoreTab.Export]
+    for i in 0..tabs.len() {
+        let tab = tabs[i]
+        let s = mt_ui_state(tab)
+        let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let more = ui.key("root").child("main").child("workspace").child("content").child("more-row")
+        let .Some(side) = scene.rect_of(more.child("more-tabs")) else { assert false; return }
+        assert side.w > 150.0
+        let .Some(tab0) = scene.rect_of(more.child("more-tabs").child("more-tab-0")) else { assert false; return }
+        assert tab0.w > 100.0
+        let body = more.child("more-main").child("more-scroll").child("more-body")
+        let .Some(body_rect) = scene.rect_of(body) else { assert false; return }
+        assert body_rect.w > 300.0
+        let .Some(refresh) = scene.rect_of(more.child("more-main").child("more-head").child("more-refresh")) else { assert false; return }
+        assert refresh.w > 40.0
+        match tab {
+            MoreTab.Procedures => {
+                let .Some(new_btn) = scene.rect_of(body.child("wf-toolbar").child("wf-new")) else { assert false; return }
+                assert new_btn.w > 40.0
+                let .Some(run) = scene.rect_of(body.child("wf-card-w1").child("actions").child("run")) else { assert false; return }
+                assert run.w > 30.0
+            }
+            MoreTab.SharedMemory => {
+                let .Some(add) = scene.rect_of(body.child("shared-editor").child("shared-row").child("shared-add")) else { assert false; return }
+                assert add.w > 30.0
+                let .Some(del) = scene.rect_of(body.child("shared-card-m1").child("actions").child("del")) else { assert false; return }
+                assert del.w > 20.0
+            }
+            MoreTab.Models => {
+                let .Some(save) = scene.rect_of(body.child("models-catalog").child("model-save-row").child("model-save")) else { assert false; return }
+                assert save.w > 40.0
+                let .Some(pick) = scene.rect_of(body.child("models-catalog").child("catalog-models").child("model-0")) else { assert false; return }
+                assert pick.w > 30.0
+            }
+            MoreTab.ApiKeys => {
+                let .Some(toggle) = scene.rect_of(body.child("apikeys-panel").child("apikeys-actions").child("apikeys-toggle")) else { assert false; return }
+                let .Some(create) = scene.rect_of(body.child("apikeys-panel").child("apikeys-actions").child("apikey-create")) else { assert false; return }
+                assert toggle.w > 30.0 && create.w > 30.0
+                let .Some(revoke) = scene.rect_of(body.child("apikey-card-k1").child("actions").child("del")) else { assert false; return }
+                assert revoke.w > 20.0
+            }
+            MoreTab.Telegram => {
+                let .Some(connect) = scene.rect_of(body.child("telegram-panel").child("telegram-connect-row").child("telegram-connect")) else { assert false; return }
+                let .Some(pair) = scene.rect_of(body.child("telegram-panel").child("telegram-pair-row").child("telegram-pair")) else { assert false; return }
+                assert connect.w > 30.0 && pair.w > 30.0
+            }
+            MoreTab.Google => {
+                let .Some(save) = scene.rect_of(body.child("google-panel").child("google-actions").child("google-save")) else { assert false; return }
+                let .Some(id_field) = scene.rect_of(body.child("google-panel").child("google-id")) else { assert false; return }
+                assert save.w > 30.0 && id_field.w > 100.0
+            }
+            MoreTab.Reminders => {
+                let .Some(save) = scene.rect_of(body.child("reminders-panel").child("reminders-row").child("reminder-save")) else { assert false; return }
+                assert save.w > 30.0
+            }
+            MoreTab.Mcp => {
+                let .Some(add) = scene.rect_of(body.child("mcp-add").child("mcp-actions").child("mcp-add-btn")) else { assert false; return }
+                assert add.w > 30.0
+                let .Some(test_btn) = scene.rect_of(body.child("mcp-card-playwright").child("actions").child("test")) else { assert false; return }
+                assert test_btn.w > 20.0
+            }
+            MoreTab.Plugins => {
+                let .Some(plugin) = scene.rect_of(body.child("plugin-demo")) else { assert false; return }
+                assert plugin.w > 100.0
+            }
+            MoreTab.Machine => {
+                let .Some(lock) = scene.rect_of(body.child("machine-info").child("machine-row1").child("machine-lock")) else { assert false; return }
+                assert lock.w > 30.0
+                let .Some(output) = scene.rect_of(body.child("machine-output")) else { assert false; return }
+                assert output.w > 100.0
+            }
+            MoreTab.Export => {
+                let .Some(backup) = scene.rect_of(body.child("export-panel").child("export-actions").child("export-backup")) else { assert false; return }
+                assert backup.w > 30.0
+            }
+        }
+    }
+}
+
+test "settings save stores web credentials and clears web data when server changes" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_get("/api/v1/jobs", 200, "{\"jobs\":[]}")
+        http.ClientStubCtrl.on_get("/api/v1/memory", 200, "{\"memories\":[]}")
+        http.ClientStubCtrl.on_get("/api/v1/usage", 200, "{\"date\":\"2026-12-29\",\"input\":0,\"output\":0,\"total\":0,\"requests\":0,\"budget\":0}")
+        http.ClientStubCtrl.on_get("/api/v1/briefing", 200, "{\"briefing\":\"\"}")
+        let s = new_state(mt_config())
+        s.bots.push(Bot { id: "b1".clone(), name: "x".clone(), role: "r".clone(), tools: BotTools {}, schedule: BotSchedule {}, memory: Vec.new<str>(), runs: Vec.new<BotRun>() })
+        handle(mut s, Msg.ShowSettings, mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.SettingsWebUser("admin".clone()), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.SettingsWebPassword("  segreta  ".clone()), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.SaveSettings, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.config.web_user == "admin"
+        assert s.config.web_password == "segreta"
+        let saved = load("nokk-bacheche.json")
+        assert saved.web_user == "admin"
+        assert saved.web_password == "segreta"
+        // Stesso server: i dati già caricati restano.
+        assert s.bots.len() == 1u64
+        assert s.config.url == "http://127.0.0.1:8765"
+        // Cambio server: si riparte puliti (bot, pipeline e selezioni azzerati).
+        s.active_bot_id = "b1".clone()
+        handle(mut s, Msg.SettingsUrl("http://127.0.0.1:9999".clone()), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.SaveSettings, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.config.url == "http://127.0.0.1:9999"
+        assert s.bots.is_empty()
+        assert s.active_bot_id == ""
+        assert load("nokk-bacheche.json").url == "http://127.0.0.1:9999"
+    }
+}

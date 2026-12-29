@@ -18,6 +18,21 @@ pub fn short(s: str, max_bytes: u64) -> str {
     "$head_text…"
 }
 
+/// Base64 standard (con `=`) del testo UTF-8: serve per HTTP Basic sulle rotte web.
+pub fn base64_encode(s: str) -> str {
+    let bs: [u8] = s
+    std.enc.base64_str(bs, std.enc.Base64.Standard)
+}
+
+/// Primo carattere di `s` (o stringa vuota): serve per le emoji/icone dei bot.
+pub fn first_char(s: str) -> str {
+    let b: [u8] = s
+    if b.is_empty() { return "" }
+    let i: u64 = 1u64
+    while i < b.len() && (b[i] & 0xc0u8) == 0x80u8 { i += 1u64 }
+    std.text.from_utf8_slice(b[0u64..i]) catch { _ => "" }
+}
+
 /// Se `s` comincia con `prefix`, restituisce il resto; altrimenti `.None`.
 pub fn after_prefix(prefix: str, s: str) -> Option<str> {
     let pb: [u8] = prefix

@@ -15,6 +15,10 @@ pub struct Config {
     pub api_key: str = ""
     pub member: str = ""
     pub theme: str = "blood"
+    /// Utente web per le rotte `/api/...` protette da password (HTTP Basic).
+    pub web_user: str = ""
+    /// Password web per le rotte `/api/...` protette da password (HTTP Basic).
+    pub web_password: str = ""
 }
 
 /// Nome del tema valido: qualunque valore diverso da "nokk" diventa "blood".
@@ -53,7 +57,14 @@ pub fn Config.cleaned(c: Config) -> Config {
         api_key: c.api_key.trim().clone()
         member: c.member.trim().clone()
         theme: normalize_theme(c.theme)
+        web_user: c.web_user.trim().clone()
+        web_password: c.web_password.trim().clone()
     }
+}
+
+/// True quando ci sono utente e password per le rotte web protette.
+pub fn Config.has_web_login(c: Config) -> bool {
+    !c.web_password.trim().is_empty()
 }
 
 /// True quando ci sono indirizzo e chiave API per parlare con il server.

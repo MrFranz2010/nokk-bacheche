@@ -18,10 +18,12 @@ fn settings_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
                 v.text("conn-title", "Connessione al server NOKK", title_st)
                 let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
-                v.text_box("conn-hint", "Indirizzo, chiave, nome e tema si salvano in nokk-bacheche.json accanto all'eseguibile. La chiave API è la stessa di NOKK, sezione Impostazioni → API.", .Fill, .Hug, hint_st)
+                v.text_box("conn-hint", "Indirizzo, chiave, nome, tema e accesso web si salvano in nokk-bacheche.json accanto all'eseguibile. La chiave API è la stessa di NOKK, sezione Impostazioni → API. Utente e password web servono per le funzioni della pagina web (Bot, Procedure, Chiavi API, Telegram, MCP, ...): sono le stesse del login di NOKK.", .Fill, .Hug, hint_st)
                 form_field(mut v, p, "url", "Indirizzo del server", "http://127.0.0.1:8765", s.settings_url, |move t| Msg.SettingsUrl(move t))
                 form_field(mut v, p, "key", "Chiave API (nokk_...)", "Incolla qui la chiave API di NOKK", s.settings_key, |move t| Msg.SettingsKey(move t))
                 form_field(mut v, p, "member", "Il tuo nome in NOKK", "Serve per «Le mie card» (es. Franz)", s.settings_member, |move t| Msg.SettingsMember(move t))
+                form_field(mut v, p, "web-user", "Utente web (per Bot, Procedure, Impostazioni del server)", "Di solito nokk", s.settings_web_user, |move t| Msg.SettingsWebUser(move t))
+                form_field(mut v, p, "web-password", "Password web (solo se NOKK ha la password)", "Lascia vuoto se NOKK non chiede la password", s.settings_web_password, |move t| Msg.SettingsWebPassword(move t))
                 if !s.settings_error.is_empty() {
                     let err_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.danger)
                     v.text_box("settings-error", s.settings_error, .Fill, .Hug, err_st)
@@ -120,6 +122,8 @@ fn open_settings_screen(mut s: AppState) needs { http.Client } {
     s.settings_key = s.config.api_key.clone()
     s.settings_member = s.config.member.clone()
     s.settings_theme = normalize_theme(s.config.theme)
+    s.settings_web_user = s.config.web_user.clone()
+    s.settings_web_password = s.config.web_password.clone()
     s.settings_error = ""
     if !s.config.is_complete() {
         set_error(mut s, MISSING_CONFIG_MSG.clone())
@@ -177,6 +181,8 @@ fn save_settings_action(mut s: AppState) needs { http.Client, std.sys.Env, std.s
         api_key: s.settings_key.trim().clone()
         member: s.settings_member.trim().clone()
         theme: normalize_theme(s.settings_theme)
+        web_user: s.settings_web_user.trim().clone()
+        web_password: s.settings_web_password.trim().clone()
     }
     let new_cfg = draft.cleaned()
     let path = default_path()
@@ -189,6 +195,8 @@ fn save_settings_action(mut s: AppState) needs { http.Client, std.sys.Env, std.s
             s.settings_key = s.config.api_key.clone()
             s.settings_member = s.config.member.clone()
             s.settings_theme = s.config.theme.clone()
+            s.settings_web_user = s.config.web_user.clone()
+            s.settings_web_password = s.config.web_password.clone()
             s.settings_error = ""
             if changed {
                 // I dati caricati vengono da un altro server: si riparte puliti.
@@ -207,6 +215,33 @@ fn save_settings_action(mut s: AppState) needs { http.Client, std.sys.Env, std.s
                 s.memories.clear()
                 s.usage = Usage {}
                 s.briefing = ""
+                s.bots.clear()
+                s.bot_templates.clear()
+                s.active_bot_id = ""
+                s.bot_edit_open = false
+                s.bot_edit_id = ""
+                s.bot_export = ""
+                s.bot_import = ""
+                s.pipelines.clear()
+                s.pipe_choices.clear()
+                s.bot_pipeline = false
+                s.workflows.clear()
+                s.wf_edit_open = false
+                s.shared_memories.clear()
+                s.shared_edit_id = ""
+                s.shared_input = ""
+                s.web_config = WebConfig {}
+                s.model_catalog = ModelCatalog {}
+                s.api_keys = ApiKeysStatus {}
+                s.api_key_new = ""
+                s.telegram = TelegramStatus {}
+                s.telegram_pair_code = ""
+                s.google = GoogleStatus {}
+                s.mcp_servers.clear()
+                s.plugins = PluginsSnapshot {}
+                s.system = SystemStatus {}
+                s.machine_output = ""
+                s.export_status = ""
                 s.confirm = ""
                 reset_job(mut s)
                 s.chat.clear()

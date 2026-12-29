@@ -12,6 +12,15 @@ fn refresh_current(mut s: AppState) needs { http.Client, std.sys.Clock } {
         Screen.Calendar => load_events(mut s)
         Screen.Tasks => load_tasks(mut s)
         Screen.Boards => refresh_boards(mut s)
+        Screen.Bot => {
+            if s.bot_pipeline {
+                load_bots(mut s, false)
+                load_pipelines(mut s, true)
+            } else {
+                load_bots(mut s, true)
+            }
+        }
+        Screen.More => load_more_tab(mut s, true)
         Screen.Settings => load_settings_data(mut s)
     }
 }
@@ -38,6 +47,60 @@ fn confirm_yes(mut s: AppState) needs { http.Client, std.sys.Clock } {
             return
         }
         .None => {}
+    }
+    match after_prefix("bot:", s.confirm) {
+        .Some(id) => {
+            bot_delete_action(mut s, id)
+            return
+        }
+        .None => {}
+    }
+    match after_prefix("pipe:", s.confirm) {
+        .Some(id) => {
+            pipe_delete_action(mut s, id)
+            return
+        }
+        .None => {}
+    }
+    match after_prefix("wf:", s.confirm) {
+        .Some(id) => {
+            wf_delete_action(mut s, id)
+            return
+        }
+        .None => {}
+    }
+    match after_prefix("shared:", s.confirm) {
+        .Some(id) => {
+            shared_delete_action(mut s, id)
+            return
+        }
+        .None => {}
+    }
+    match after_prefix("apikey:", s.confirm) {
+        .Some(id) => {
+            api_key_revoke_action(mut s, id)
+            return
+        }
+        .None => {}
+    }
+    match after_prefix("mcp:", s.confirm) {
+        .Some(name) => {
+            mcp_remove_action(mut s, name)
+            return
+        }
+        .None => {}
+    }
+    if s.confirm == "telegram" {
+        telegram_disconnect_action(mut s)
+        return
+    }
+    if s.confirm == "google" {
+        google_disconnect_action(mut s)
+        return
+    }
+    if s.confirm == "lock" {
+        machine_action_action(mut s, "lock".clone())
+        return
     }
     s.confirm = ""
 }

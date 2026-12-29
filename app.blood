@@ -3,7 +3,11 @@
 namespace nokkdesk
 
 @derive(Eq, Show, Copy)
-pub enum Screen { Chat, Calendar, Tasks, Boards, Settings }
+pub enum Screen { Chat, Calendar, Tasks, Boards, Bot, More, Settings }
+
+/// Schede della sezione «Altro» (funzioni del browser NOKK).
+@derive(Eq, Show, Copy)
+pub enum MoreTab { Procedures, SharedMemory, Models, ApiKeys, Telegram, Google, Reminders, Mcp, Plugins, Machine, Export }
 
 /// Un messaggio della conversazione mostrata nella schermata Chat.
 @derive(std.Eq, std.Show)
@@ -78,11 +82,83 @@ pub struct AppState {
     settings_key: str
     settings_member: str
     settings_theme: str
+    settings_web_user: str
+    settings_web_password: str
     settings_error: str
     memories: Vec<str>
     memory_input: str
     usage: Usage
     briefing: str
+
+    // Bot e pipeline
+    bots: Vec<Bot>
+    bot_templates: Vec<BotTemplate>
+    active_bot_id: str
+    bot_search: str
+    bot_pipeline: bool
+    bot_edit_open: bool
+    bot_edit_id: str
+    bot_name: str
+    bot_emoji: str
+    bot_role: str
+    bot_terminal: bool
+    bot_app_tools: bool
+    bot_sched_enabled: bool
+    bot_sched_time: str
+    bot_sched_days: Vec<i64>
+    bot_sched_prompt: str
+    bot_memory: Vec<str>
+    bot_memory_input: str
+    bot_webhook: str
+    bot_export: str
+    bot_import: str
+
+    // Pipeline tra bot
+    pipelines: Vec<Pipeline>
+    pipe_topic: str
+    pipe_idea: str
+    pipe_build: str
+    pipe_review: str
+    pipe_terminal: bool
+    pipe_choices: Map<str, str>
+
+    // Sezione Altro
+    more_tab: MoreTab
+    workflows: Vec<Workflow>
+    wf_edit_open: bool
+    wf_edit_id: str
+    wf_name: str
+    wf_prompt: str
+    wf_sched_enabled: bool
+    wf_sched_time: str
+    wf_sched_days: Vec<i64>
+    shared_memories: Vec<SharedMemory>
+    shared_input: str
+    shared_edit_id: str
+    web_config: WebConfig
+    model_catalog: ModelCatalog
+    model_input: str
+    api_keys: ApiKeysStatus
+    api_key_name: str
+    api_key_new: str
+    telegram: TelegramStatus
+    telegram_token: str
+    telegram_pair_code: str
+    telegram_time: str
+    google: GoogleStatus
+    google_client_id: str
+    google_client_secret: str
+    google_calendar_id: str
+    reminder_input: str
+    mcp_servers: Vec<McpServerInfo>
+    mcp_name: str
+    mcp_command: str
+    mcp_args: str
+    mcp_test_result: str
+    plugins: PluginsSnapshot
+    system: SystemStatus
+    machine_output: str
+    export_status: str
 }
 
 /// Messaggi della finestra.
@@ -94,6 +170,10 @@ pub enum Msg {
     ShowBoards
     ShowSettings
     ShowMyCards
+    ShowBot
+    ShowPipelines
+    ShowMore(MoreTab)
+    MoreRefresh
     Refresh
 
     // Bacheche
@@ -147,10 +227,115 @@ pub enum Msg {
     SettingsKey(str)
     SettingsMember(str)
     SettingsTheme(str)
+    SettingsWebUser(str)
+    SettingsWebPassword(str)
     SaveSettings
     MemoryInput(str)
     MemoryAdd
     MemoryForget(str)
+
+    // Bot
+    BotSearch(str)
+    BotNew
+    BotTemplate(i64)
+    BotEdit(str)
+    BotDuplicate(str)
+    BotDelete(str)
+    BotRun(str)
+    BotUse(str)
+    BotSave
+    BotEditCancel
+    BotPoll
+    BotName(str)
+    BotEmoji(str)
+    BotRole(str)
+    BotToggleTerminal
+    BotToggleAppTools
+    BotSchedToggle
+    BotSchedTime(str)
+    BotSchedPrompt(str)
+    BotDay(i64)
+    BotWebhook(str)
+    BotMemoryInput(str)
+    BotMemoryAdd
+    BotMemoryRemove(i64)
+    BotExport(str)
+    BotExportClose
+    BotImportInput(str)
+    BotImport
+
+    // Pipeline
+    PipeTopic(str)
+    PipeCycle(i64)
+    PipeToggleTerminal
+    PipeCreate
+    PipeChoiceInput { id: str, text: str }
+    PipeChoose(str)
+    PipeDelete(str)
+    PipePoll
+
+    // Altro: procedure
+    WfNew
+    WfEdit(str)
+    WfCancel
+    WfName(str)
+    WfPrompt(str)
+    WfSchedToggle
+    WfSchedTime(str)
+    WfDay(i64)
+    WfSave
+    WfRun(str)
+    WfDelete(str)
+
+    // Altro: memoria condivisa
+    SharedInput(str)
+    SharedAdd
+    SharedEditStart(str)
+    SharedCancel
+    SharedSave
+    SharedDelete(str)
+
+    // Altro: modelli
+    ModelInput(str)
+    ModelPick(str)
+    ModelSave
+
+    // Altro: chiavi API
+    ApiKeyName(str)
+    ApiKeyCreate
+    ApiKeyRevoke(str)
+    ApiKeyToggle
+
+    // Altro: Telegram
+    TelegramToken(str)
+    TelegramConnect
+    TelegramPair
+    TelegramDisconnect
+    TelegramTime(str)
+    TelegramReminderSave
+    TelegramReminderToggle
+
+    // Altro: Google Calendar
+    GoogleId(str)
+    GoogleSecret(str)
+    GoogleCalendarId(str)
+    GoogleSave
+    GoogleDisconnect
+
+    // Altro: promemoria, MCP, export, macchina
+    ReminderInput(str)
+    ReminderSave
+    McpName(str)
+    McpCommand(str)
+    McpArgs(str)
+    McpAdd
+    McpAddPlaywright
+    McpRemove(str)
+    McpTest(str)
+    ExportBackup
+    ExportIcs
+    MachineStatus
+    MachineAction(str)
 }
 
 pub fn new_state(move cfg: Config) -> AppState {
@@ -208,11 +393,77 @@ pub fn new_state(move cfg: Config) -> AppState {
         settings_key: ""
         settings_member: ""
         settings_theme: theme
+        settings_web_user: ""
+        settings_web_password: ""
         settings_error: ""
         memories: Vec.new<str>()
         memory_input: ""
         usage: Usage {}
         briefing: ""
+        bots: Vec.new<Bot>()
+        bot_templates: Vec.new<BotTemplate>()
+        active_bot_id: ""
+        bot_search: ""
+        bot_pipeline: false
+        bot_edit_open: false
+        bot_edit_id: ""
+        bot_name: ""
+        bot_emoji: ""
+        bot_role: ""
+        bot_terminal: false
+        bot_app_tools: true
+        bot_sched_enabled: false
+        bot_sched_time: "07:00"
+        bot_sched_days: Vec.new<i64>()
+        bot_sched_prompt: ""
+        bot_memory: Vec.new<str>()
+        bot_memory_input: ""
+        bot_webhook: ""
+        bot_export: ""
+        bot_import: ""
+        pipelines: Vec.new<Pipeline>()
+        pipe_topic: ""
+        pipe_idea: ""
+        pipe_build: ""
+        pipe_review: ""
+        pipe_terminal: false
+        pipe_choices: Map.new<str, str>()
+        more_tab: MoreTab.Procedures
+        workflows: Vec.new<Workflow>()
+        wf_edit_open: false
+        wf_edit_id: ""
+        wf_name: ""
+        wf_prompt: ""
+        wf_sched_enabled: false
+        wf_sched_time: "07:00"
+        wf_sched_days: Vec.new<i64>()
+        shared_memories: Vec.new<SharedMemory>()
+        shared_input: ""
+        shared_edit_id: ""
+        web_config: WebConfig {}
+        model_catalog: ModelCatalog {}
+        model_input: ""
+        api_keys: ApiKeysStatus {}
+        api_key_name: ""
+        api_key_new: ""
+        telegram: TelegramStatus {}
+        telegram_token: ""
+        telegram_pair_code: ""
+        telegram_time: "07:00"
+        google: GoogleStatus {}
+        google_client_id: ""
+        google_client_secret: ""
+        google_calendar_id: ""
+        reminder_input: ""
+        mcp_servers: Vec.new<McpServerInfo>()
+        mcp_name: ""
+        mcp_command: ""
+        mcp_args: ""
+        mcp_test_result: ""
+        plugins: PluginsSnapshot {}
+        system: SystemStatus {}
+        machine_output: ""
+        export_status: ""
     }
 }
 
@@ -413,6 +664,8 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                         Screen.Calendar => calendar_screen(s, p, mut v)
                         Screen.Tasks => tasks_screen(s, p, mut v)
                         Screen.Boards => boards_screen(s, p, mut v)
+                        Screen.Bot => bot_screen(s, p, mut v)
+                        Screen.More => more_screen(s, p, mut v)
                         Screen.Settings => settings_screen(s, p, mut v)
                     }
                 })
@@ -428,6 +681,8 @@ pub fn section_title(s: AppState) -> str {
         Screen.Calendar => "Calendario"
         Screen.Tasks => "Task"
         Screen.Boards => if s.my_view { "Le mie card".clone() } else { "Bacheche".clone() }
+        Screen.Bot => if s.bot_pipeline { "Pipeline tra bot".clone() } else { "Bot".clone() }
+        Screen.More => more_title(s)
         Screen.Settings => "Impostazioni"
     }
 }
@@ -466,6 +721,8 @@ fn nav_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         v.button_box("nav-calendar", "Calendario", .Fill, .Hug, st_nav(mut v, p, s.screen is .Calendar), Msg.ShowCalendar)
         v.button_box("nav-tasks", "Task", .Fill, .Hug, st_nav(mut v, p, s.screen is .Tasks), Msg.ShowTasks)
         v.button_box("nav-boards", "Bacheche", .Fill, .Hug, st_nav(mut v, p, s.screen is .Boards), Msg.ShowBoards)
+        v.button_box("nav-bot", "Bot", .Fill, .Hug, st_nav(mut v, p, s.screen is .Bot), Msg.ShowBot)
+        v.button_box("nav-more", "Altro", .Fill, .Hug, st_nav(mut v, p, s.screen is .More), Msg.ShowMore(s.more_tab))
         v.button_box("nav-settings", "Impostazioni", .Fill, .Hug, st_nav(mut v, p, s.screen is .Settings), Msg.ShowSettings)
         v.space()
         let foot_st = st_text(mut v, 11.0, ui.FACE_REGULAR, p.text2)
@@ -524,6 +781,8 @@ pub fn start() -> AppState needs { std.sys.Env, std.sys.Fs, http.Client } {
     s.settings_key = s.config.api_key.clone()
     s.settings_member = s.config.member.clone()
     s.settings_theme = normalize_theme(s.config.theme)
+    s.settings_web_user = s.config.web_user.clone()
+    s.settings_web_password = s.config.web_password.clone()
     if !s.config.is_complete() {
         s.screen = Screen.Settings
         set_error(mut s, "Benvenuto in NOKK. Inserisci indirizzo e chiave API, poi premi Salva.")
@@ -565,6 +824,10 @@ pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () need
             s.confirm = ""
             open_settings_screen(mut s)
         }
+        Msg.ShowBot => open_bot_screen(mut s)
+        Msg.ShowPipelines => open_pipelines_screen(mut s)
+        Msg.ShowMore(tab) => open_more_tab(mut s, tab)
+        Msg.MoreRefresh => refresh_more(mut s)
         Msg.Refresh => refresh_current(mut s)
 
         // Bacheche
@@ -641,5 +904,98 @@ pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () need
         Msg.MemoryInput(text) => { s.memory_input = move text }
         Msg.MemoryAdd => memory_add_action(mut s)
         Msg.MemoryForget(fact) => memory_forget_action(mut s, fact)
+        Msg.SettingsWebUser(text) => { s.settings_web_user = move text }
+        Msg.SettingsWebPassword(text) => { s.settings_web_password = move text }
+
+        // Bot
+        Msg.BotSearch(text) => { s.bot_search = move text }
+        Msg.BotNew => bot_editor_new(mut s)
+        Msg.BotTemplate(ix) => bot_editor_template(mut s, ix)
+        Msg.BotEdit(id) => bot_editor_edit(mut s, id)
+        Msg.BotDuplicate(id) => bot_editor_duplicate(mut s, id)
+        Msg.BotDelete(id) => bot_delete_action(mut s, id)
+        Msg.BotRun(id) => bot_run_action(mut s, id, mut cmds)
+        Msg.BotUse(id) => bot_use_action(mut s, id)
+        Msg.BotSave => bot_save_action(mut s)
+        Msg.BotEditCancel => { close_bot_editor(mut s) }
+        Msg.BotPoll => { load_bots(mut s, false) }
+        Msg.BotName(text) => { s.bot_name = move text }
+        Msg.BotEmoji(text) => { s.bot_emoji = move text }
+        Msg.BotRole(text) => { s.bot_role = move text }
+        Msg.BotToggleTerminal => { s.bot_terminal = !s.bot_terminal }
+        Msg.BotToggleAppTools => { s.bot_app_tools = !s.bot_app_tools }
+        Msg.BotSchedToggle => { s.bot_sched_enabled = !s.bot_sched_enabled }
+        Msg.BotSchedTime(text) => { s.bot_sched_time = move text }
+        Msg.BotSchedPrompt(text) => { s.bot_sched_prompt = move text }
+        Msg.BotDay(day) => bot_toggle_day(mut s, day)
+        Msg.BotWebhook(text) => { s.bot_webhook = move text }
+        Msg.BotMemoryInput(text) => { s.bot_memory_input = move text }
+        Msg.BotMemoryAdd => bot_memory_add(mut s)
+        Msg.BotMemoryRemove(ix) => bot_memory_remove(mut s, ix)
+        Msg.BotExport(id) => bot_export_action(mut s, id)
+        Msg.BotExportClose => { s.bot_export = "" }
+        Msg.BotImportInput(text) => { s.bot_import = move text }
+        Msg.BotImport => bot_import_action(mut s)
+
+        // Pipeline
+        Msg.PipeTopic(text) => { s.pipe_topic = move text }
+        Msg.PipeCycle(role) => pipe_cycle_bot(mut s, role)
+        Msg.PipeToggleTerminal => { s.pipe_terminal = !s.pipe_terminal }
+        Msg.PipeCreate => pipe_create_action(mut s, mut cmds)
+        Msg.PipeChoiceInput { id, text } => { s.pipe_choices.insert(move id, move text) }
+        Msg.PipeChoose(id) => pipe_choose_action(mut s, id, mut cmds)
+        Msg.PipeDelete(id) => pipe_delete_action(mut s, id)
+        Msg.PipePoll => pipe_poll_action(mut s, mut cmds)
+
+        // Altro
+        Msg.WfNew => wf_editor_new(mut s)
+        Msg.WfEdit(id) => wf_editor_edit(mut s, id)
+        Msg.WfCancel => { close_wf_editor(mut s) }
+        Msg.WfName(text) => { s.wf_name = move text }
+        Msg.WfPrompt(text) => { s.wf_prompt = move text }
+        Msg.WfSchedToggle => { s.wf_sched_enabled = !s.wf_sched_enabled }
+        Msg.WfSchedTime(text) => { s.wf_sched_time = move text }
+        Msg.WfDay(day) => wf_toggle_day(mut s, day)
+        Msg.WfSave => wf_save_action(mut s)
+        Msg.WfRun(id) => wf_run_action(mut s, id)
+        Msg.WfDelete(id) => wf_delete_action(mut s, id)
+        Msg.SharedInput(text) => { s.shared_input = move text }
+        Msg.SharedAdd => shared_add_action(mut s)
+        Msg.SharedEditStart(id) => shared_edit_start(mut s, id)
+        Msg.SharedCancel => { s.shared_edit_id = ""; s.shared_input = "" }
+        Msg.SharedSave => shared_save_action(mut s)
+        Msg.SharedDelete(id) => shared_delete_action(mut s, id)
+        Msg.ModelInput(text) => { s.model_input = move text }
+        Msg.ModelPick(name) => { s.model_input = move name }
+        Msg.ModelSave => model_save_action(mut s)
+        Msg.ApiKeyName(text) => { s.api_key_name = move text }
+        Msg.ApiKeyCreate => api_key_create_action(mut s)
+        Msg.ApiKeyRevoke(id) => api_key_revoke_action(mut s, id)
+        Msg.ApiKeyToggle => api_key_toggle_action(mut s)
+        Msg.TelegramToken(text) => { s.telegram_token = move text }
+        Msg.TelegramConnect => telegram_connect_action(mut s)
+        Msg.TelegramPair => telegram_pair_action(mut s)
+        Msg.TelegramDisconnect => telegram_disconnect_action(mut s)
+        Msg.TelegramTime(text) => { s.telegram_time = move text }
+        Msg.TelegramReminderSave => telegram_reminder_action(mut s)
+        Msg.TelegramReminderToggle => telegram_reminder_toggle(mut s)
+        Msg.GoogleId(text) => { s.google_client_id = move text }
+        Msg.GoogleSecret(text) => { s.google_client_secret = move text }
+        Msg.GoogleCalendarId(text) => { s.google_calendar_id = move text }
+        Msg.GoogleSave => google_save_action(mut s)
+        Msg.GoogleDisconnect => google_disconnect_action(mut s)
+        Msg.ReminderInput(text) => { s.reminder_input = move text }
+        Msg.ReminderSave => reminder_save_action(mut s)
+        Msg.McpName(text) => { s.mcp_name = move text }
+        Msg.McpCommand(text) => { s.mcp_command = move text }
+        Msg.McpArgs(text) => { s.mcp_args = move text }
+        Msg.McpAdd => mcp_add_action(mut s)
+        Msg.McpAddPlaywright => mcp_add_playwright(mut s)
+        Msg.McpRemove(name) => mcp_remove_action(mut s, name)
+        Msg.McpTest(name) => mcp_test_action(mut s, name)
+        Msg.ExportBackup => export_backup_action(mut s)
+        Msg.ExportIcs => export_ics_action(mut s)
+        Msg.MachineStatus => machine_status_action(mut s)
+        Msg.MachineAction(action) => machine_action_action(mut s, action)
     }
 }

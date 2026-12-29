@@ -1,0 +1,1409 @@
+/// Sezione «Altro»: le funzioni del browser NOKK richiamabili dall'app nativa
+/// (procedure salvate, memoria condivisa, modelli, chiavi API, Telegram, Google Calendar,
+/// promemoria, MCP, plugin, stato macchina, export).
+namespace nokkdesk
+
+// ---------------------------------------------------------------------------
+// Etichette e testi di supporto
+// ---------------------------------------------------------------------------
+
+pub fn more_title(s: AppState) -> str {
+    match s.more_tab {
+        MoreTab.Procedures => "Procedure salvate".clone()
+        MoreTab.SharedMemory => "Memoria condivisa".clone()
+        MoreTab.Models => "Provider e modelli".clone()
+        MoreTab.ApiKeys => "Chiavi API".clone()
+        MoreTab.Telegram => "Telegram".clone()
+        MoreTab.Google => "Google Calendar".clone()
+        MoreTab.Reminders => "Promemoria".clone()
+        MoreTab.Mcp => "Server MCP".clone()
+        MoreTab.Plugins => "Plugin".clone()
+        MoreTab.Machine => "Stato macchina".clone()
+        MoreTab.Export => "Export e backup".clone()
+    }
+}
+
+fn more_tab_label(tab: MoreTab) -> str {
+    match tab {
+        MoreTab.Procedures => "Procedure"
+        MoreTab.SharedMemory => "Memoria condivisa"
+        MoreTab.Models => "Modelli"
+        MoreTab.ApiKeys => "Chiavi API"
+        MoreTab.Telegram => "Telegram"
+        MoreTab.Google => "Google Calendar"
+        MoreTab.Reminders => "Promemoria"
+        MoreTab.Mcp => "Server MCP"
+        MoreTab.Plugins => "Plugin"
+        MoreTab.Machine => "Macchina"
+        MoreTab.Export => "Export"
+    }
+}
+
+fn more_tab_active(s: AppState, tab: MoreTab) -> bool {
+    s.more_tab == tab
+}
+
+fn workflow_days_label(days: Vec<i64>) -> str {
+    if days.is_empty() { return "Tutti i giorni".clone() }
+    let out: str = ""
+    for i in 0..7u64 {
+        let found = false
+        for d in days {
+            if d == i.to_i64() { found = true }
+        }
+        if found {
+            if !out.is_empty() { out.push(" ") }
+            out.push(match i {
+                0u64 => "Lun".clone()
+                1u64 => "Mar".clone()
+                2u64 => "Mer".clone()
+                3u64 => "Gio".clone()
+                4u64 => "Ven".clone()
+                5u64 => "Sab".clone()
+                _ => "Dom".clone()
+            })
+        }
+    }
+    out
+}
+
+fn workflow_has_day(days: Vec<i64>, day: i64) -> bool {
+    for d in days {
+        if d == day { return true }
+    }
+    false
+}
+
+fn workflow_schedule_label(w: Workflow) -> str {
+    if !w.schedule_enabled { return "Solo manuale".clone() }
+    let days = workflow_days_label(w.schedule_days)
+    "Automatica: $days alle ${w.schedule_time}"
+}
+
+fn model_source_label(source: str) -> str {
+    match source {
+        "nokk" => "Elenco letto dall'indirizzo impostato in NOKK_MODELS_URL.".clone()
+        "ollama" => "Elenco letto dai modelli installati in Ollama locale.".clone()
+        _ => "Ollama locale non risponde: elenco predefinito di modelli Ollama.".clone()
+    }
+}
+
+fn format_gb(bytes: i64) -> str {
+    let gb = bytes.to_f64() / 1073741824.0
+    "${gb} GB"
+}
+
+fn format_f64(v: f64, decimals: i64) -> str {
+    let scale: f64 = 1.0
+    let k: i64 = 0
+    while k < decimals { scale = scale * 10.0; k += 1 }
+    let rounded = (v * scale + 0.5).to_i64()
+    let whole = rounded / scale.to_i64()
+    let frac = rounded % scale.to_i64()
+    if decimals <= 0 { return "$whole" }
+    let frac_s = "$frac"
+    let pad = decimals - frac_s.len().to_i64()
+    let z = ""
+    let i: i64 = 0
+    while i < pad { z.push("0"); i += 1 }
+    "$whole.$z$frac"
+}
+
+fn split_args(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let b: [u8] = text
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= b.len() {
+        if i == b.len() || b[i] == 32u8 {
+            if i > start {
+                let piece: str = std.text.from_utf8_slice(b[start..i]) catch { _ => "" }
+                out.push(piece)
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+fn join_strings(items: Vec<str>, sep: str) -> str {
+    let out: str = ""
+    for i in 0..items.len() {
+        if i > 0u64 { out.push(sep) }
+        out.push(items[i])
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Disegno: cornice e schede
+// ---------------------------------------------------------------------------
+
+fn more_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let tabs = [MoreTab.Procedures, MoreTab.SharedMemory, MoreTab.Models, MoreTab.ApiKeys, MoreTab.Telegram, MoreTab.Google, MoreTab.Reminders, MoreTab.Mcp, MoreTab.Plugins, MoreTab.Machine, MoreTab.Export]
+    v.row("more-row", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+        let side_st = v.style(ui.Style {
+            bg: .Some(p.panel)
+            border_w: 1.0
+            border: .Some(p.border)
+            pad: ui.Insets.all(10.0)
+            radius: 0.0
+            corners: .Sharp
+        })
+        v.col("more-tabs", ui.Box { style: side_st, w: .Fixed { pt: 190.0 }, h: .Fill, gap: 5.0 }, |mut v| {
+            let lbl_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.text2)
+            v.text("more-tabs-lbl", "FUNZIONI WEB", lbl_st)
+            for i in 0..tabs.len() {
+                let tab = tabs[i]
+                v.button_box("more-tab-$i", more_tab_label(tab), .Fill, .Hug, st_nav(mut v, p, more_tab_active(s, tab)), Msg.ShowMore(tab))
+            }
+        })
+        v.col("more-main", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+            v.row("more-head", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
+                v.text("more-title", more_title(s), title_st)
+                v.space()
+                v.button_box("more-refresh", "Aggiorna scheda", .Hug, .Hug, st_nav(mut v, p, false), Msg.MoreRefresh)
+            })
+            v.scroll("more-scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                v.col("more-body", ui.Box { w: .Fill, gap: 8.0 }, |mut v| {
+                    match s.more_tab {
+                        MoreTab.Procedures => procedures_tab(s, p, mut v)
+                        MoreTab.SharedMemory => shared_tab(s, p, mut v)
+                        MoreTab.Models => models_tab(s, p, mut v)
+                        MoreTab.ApiKeys => apikeys_tab(s, p, mut v)
+                        MoreTab.Telegram => telegram_tab(s, p, mut v)
+                        MoreTab.Google => google_tab(s, p, mut v)
+                        MoreTab.Reminders => reminders_tab(s, p, mut v)
+                        MoreTab.Mcp => mcp_tab(s, p, mut v)
+                        MoreTab.Plugins => plugins_tab(s, p, mut v)
+                        MoreTab.Machine => machine_tab(s, p, mut v)
+                        MoreTab.Export => export_tab(s, p, mut v)
+                    }
+                })
+            })
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Scheda: procedure
+// ---------------------------------------------------------------------------
+
+fn procedures_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    if s.wf_edit_open {
+        let editing = !s.wf_edit_id.is_empty()
+        let panel_st = st_panel(mut v, p)
+        v.col("wf-editor", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+            let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+            if editing {
+                v.text("wf-editor-title", "Modifica procedura", title_st)
+            } else {
+                v.text("wf-editor-title", "Nuova procedura", title_st)
+            }
+            form_field(mut v, p, "wf-name", "Nome", "Es. Riepilogo della sera", s.wf_name, |move t| Msg.WfName(move t))
+            form_field(mut v, p, "wf-prompt", "Cosa deve fare", "Es. Controlla gli eventi di domani e le task aperte", s.wf_prompt, |move t| Msg.WfPrompt(move t))
+            let lbl_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.text2)
+            v.text("wf-sched-lbl", "Programmazione automatica", lbl_st)
+            if s.wf_sched_enabled {
+                v.button_box("wf-sched", "Programmazione: sì", .Hug, .Hug, st_nav(mut v, p, true), Msg.WfSchedToggle)
+            } else {
+                v.button_box("wf-sched", "Programmazione: no", .Hug, .Hug, st_nav(mut v, p, false), Msg.WfSchedToggle)
+            }
+            form_field(mut v, p, "wf-time", "Ora (HH:MM)", "Es. 07:00", s.wf_sched_time, |move t| Msg.WfSchedTime(move t))
+            let dlbl_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.text2)
+            v.text("wf-days-lbl", "Giorni", dlbl_st)
+            v.row("wf-days", ui.Box { w: .Fill, gap: 4.0, align: .Center }, |mut v| {
+                for i in 0..7u64 {
+                    let day = i.to_i64()
+                    let lbl = match i {
+                        0u64 => "Lun".clone()
+                        1u64 => "Mar".clone()
+                        2u64 => "Mer".clone()
+                        3u64 => "Gio".clone()
+                        4u64 => "Ven".clone()
+                        5u64 => "Sab".clone()
+                        _ => "Dom".clone()
+                    }
+                    v.button_box("wf-day-$i", lbl, .Hug, .Hug, st_small(mut v, p, workflow_has_day(s.wf_sched_days, day)), Msg.WfDay(day))
+                }
+            })
+            v.row("wf-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                v.button_box("wf-save", "Salva procedura", .Hug, .Hug, st_primary(mut v, p), Msg.WfSave)
+                v.button_box("wf-cancel", "Annulla", .Hug, .Hug, st_nav(mut v, p, false), Msg.WfCancel)
+            })
+            let hint_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+            v.text_box("wf-hint", "Le procedure sono le stesse che vedi in «Procedure salvate» sul browser. Il risultato dell'ultima esecuzione resta sul server.", .Fill, .Hug, hint_st)
+        })
+        return
+    }
+    let panel_st = st_panel(mut v, p)
+    v.row("wf-toolbar", ui.Box { style: panel_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+        let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+        v.text_box("wf-help", "Una procedura è un compito che NOKK esegue quando premi «Esegui ora» oppure a un orario fisso.", .Fill, .Hug, hint_st)
+        v.button_box("wf-new", "+ Nuova procedura", .Hug, .Hug, st_primary(mut v, p), Msg.WfNew)
+    })
+    if s.workflows.is_empty() {
+        empty_hint(mut v, p, "Nessuna procedura salvata", "Premi «+ Nuova procedura» per crearne una: nome, cosa deve fare e, se vuoi, giorni e ora di avvio.")
+        return
+    }
+    for w in s.workflows {
+        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.all(10.0), radius: 0.0, corners: .Sharp })
+        v.col("wf-card-${w.id}", ui.Box { style: card_st, w: .Fill, gap: 5.0 }, |mut v| {
+            let name_st = st_text(mut v, 14.5, ui.FACE_SEMIBOLD, p.text)
+            v.text_box("name", short(w.name, 80u64), .Fill, .Hug, name_st)
+            let meta_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+            v.text_box("meta", workflow_schedule_label(w), .Fill, .Hug, meta_st)
+            let prompt_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
+            render_text(mut v, "prompt", short(w.prompt, 240u64), prompt_st)
+            if w.last_status is .Some(st) {
+                let ls = st_text(mut v, 11.5, ui.FACE_MEDIUM, if st == "ok" { p.text2 } else { p.danger })
+                let when = match w.last_run {
+                    .Some(t) => head(t, 16u64)
+                    .None => "".clone()
+                }
+                v.text_box("last-status", "Ultima esecuzione: $when · $st", .Fill, .Hug, ls)
+                if w.last_result is .Some(res) {
+                    if !res.trim().is_empty() {
+                        let r_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text)
+                        render_text(mut v, "last-result", head(res, 400u64), r_st)
+                    }
+                }
+            }
+            v.row("actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                v.button_box("run", "Esegui ora", .Hug, .Hug, st_small(mut v, p, false), Msg.WfRun(w.id.clone()))
+                v.button_box("edit", "Modifica", .Hug, .Hug, st_small(mut v, p, false), Msg.WfEdit(w.id.clone()))
+                v.button_box("del", "Elimina", .Hug, .Hug, st_small(mut v, p, false), Msg.Confirm("wf:${w.id}"))
+            })
+            if s.confirm == "wf:${w.id}" {
+                confirm_row(mut v, p, "Eliminare la procedura «${w.name}»?")
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scheda: memoria condivisa
+// ---------------------------------------------------------------------------
+
+fn shared_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let panel_st = st_panel(mut v, p)
+    v.col("shared-editor", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+        if !s.shared_edit_id.is_empty() {
+            v.text("shared-title", "Modifica ricordo", title_st)
+        } else {
+            v.text("shared-title", "Memoria condivisa tra tutte le chat", title_st)
+        }
+        let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+        v.text_box("shared-hint", "Ricordi a lungo termine condivisi fra tutte le chat e i client di NOKK (chi sei, progetti, preferenze). NOKK li usa come contesto nelle risposte. Non salvare segreti, password o chiavi API.", .Fill, .Hug, hint_st)
+        v.row("shared-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            let f_st = st_field(mut v, p)
+            v.field("shared-input", "Scrivi un ricordo, per esempio «Franz sviluppa NOKK»", s.shared_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: f_st }, |move t| Msg.SharedInput(move t))
+            if s.shared_edit_id.is_empty() {
+                v.button_box("shared-add", "Aggiungi", .Hug, .Fixed { pt: 32.0 }, st_primary(mut v, p), Msg.SharedAdd)
+            } else {
+                v.button_box("shared-save", "Salva modifica", .Hug, .Fixed { pt: 32.0 }, st_primary(mut v, p), Msg.SharedSave)
+                v.button_box("shared-cancel", "Annulla", .Hug, .Fixed { pt: 32.0 }, st_nav(mut v, p, false), Msg.SharedCancel)
+            }
+        })
+    })
+    if s.shared_memories.is_empty() {
+        empty_hint(mut v, p, "Nessun ricordo condiviso", "Scrivi un ricordo qui sopra e premi Aggiungi. Lo vedranno tutte le chat di NOKK.")
+        return
+    }
+    for m in s.shared_memories {
+        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(if m.id == s.shared_edit_id { p.accent } else { p.border }), pad: ui.Insets.xy(9.0, 7.0), radius: 0.0, corners: .Sharp })
+        v.col("shared-card-${m.id}", ui.Box { style: card_st, w: .Fill, gap: 5.0 }, |mut v| {
+            let txt_st = st_text(mut v, 13.0, ui.FACE_REGULAR, p.text)
+            v.text_box("text", m.text, .Fill, .Hug, txt_st)
+            v.row("actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                v.button_box("edit", "Modifica", .Hug, .Hug, st_small(mut v, p, false), Msg.SharedEditStart(m.id.clone()))
+                v.button_box("del", "Elimina", .Hug, .Hug, st_small(mut v, p, false), Msg.Confirm("shared:${m.id}"))
+            })
+            if s.confirm == "shared:${m.id}" {
+                confirm_row(mut v, p, "Vuoi eliminare questo ricordo?")
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scheda: provider e modelli
+// ---------------------------------------------------------------------------
+
+fn models_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let panel_st = st_panel(mut v, p)
+    v.col("models-info", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+        v.text("models-title", "Modello in uso", title_st)
+        let txt_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
+        if s.web_config.provider.is_empty() && s.web_config.model.is_empty() {
+            v.text_box("models-empty", "Premi «Aggiorna scheda» per leggere la configurazione del server (provider, modello, provider con chiave salvata).", .Fill, .Hug, st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2))
+        } else {
+            let state = if s.web_config.configured { "configurato" } else { "senza chiave API" }
+            v.text_box("models-current", "Provider: ${s.web_config.provider} · Modello: ${s.web_config.model} ($state)", .Fill, .Hug, txt_st)
+            if !s.web_config.base_url.is_empty() {
+                v.text_box("models-base", "Indirizzo API: ${s.web_config.base_url}", .Fill, .Hug, txt_st)
+            }
+            if !s.web_config.configured_providers.is_empty() {
+                v.text_box("models-providers", "Provider con chiave salvata: ${join_strings(s.web_config.configured_providers, ", ")}", .Fill, .Hug, txt_st)
+            }
+            if !s.web_config.suggested_model.is_empty() {
+                v.text_box("models-suggested", "Modello suggerito per questo computer: ${s.web_config.suggested_model}", .Fill, .Hug, txt_st)
+            }
+        }
+        let note_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+        v.text_box("models-note", "Da qui cambi il modello usato da NOKK e dalla pagina web, come in Impostazioni → Modello del browser. Il resto della configurazione del provider (chiave API, provider personalizzato, personalità, voce) resta nelle Impostazioni del browser: l'app non lo modifica per non azzerare campi che non conosce.", .Fill, .Hug, note_st)
+    })
+
+    let cat_st = st_panel(mut v, p)
+    v.col("models-catalog", ui.Box { style: cat_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+        v.text("catalog-title", "Scegli un modello", title_st)
+        let src_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+        v.text_box("catalog-source", model_source_label(s.model_catalog.source), .Fill, .Hug, src_st)
+        if s.model_catalog.models.is_empty() {
+            v.text_box("catalog-empty", "Nessun modello nell'elenco: premi «Aggiorna scheda» oppure scrivi il nome del modello qui sotto.", .Fill, .Hug, src_st)
+        }
+        v.row("catalog-models", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            for i in 0..s.model_catalog.models.len() {
+                let name = s.model_catalog.models[i]
+                let active = name == s.model_catalog.current || name == s.model_input
+                v.button_box("model-$i", short(name, 28u64), .Hug, .Hug, st_small(mut v, p, active), Msg.ModelPick(name.clone()))
+            }
+        })
+        let f_st = st_field(mut v, p)
+        v.row("model-save-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            v.field("model-input", "Nome del modello (sceglilo sopra o scrivilo)", s.model_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: f_st }, |move t| Msg.ModelInput(move t))
+            v.button_box("model-save", "Salva modello", .Hug, .Fixed { pt: 32.0 }, st_primary(mut v, p), Msg.ModelSave)
+        })
+        let tip_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+        if !s.model_catalog.tip.is_empty() {
+            v.text_box("model-tip", s.model_catalog.tip, .Fill, .Hug, tip_st)
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Scheda: chiavi API
+// ---------------------------------------------------------------------------
+
+fn apikeys_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let panel_st = st_panel(mut v, p)
+    v.col("apikeys-panel", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+        v.text("apikeys-title", "API v1 di NOKK", title_st)
+        let state: str = if s.api_keys.enabled { "attiva".clone() } else { "disattivata".clone() }
+        let cnt = s.api_keys.keys.len()
+        let txt_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
+        v.text_box("apikeys-status", "API ${state} · ${cnt} chiavi · ${s.api_keys.keys.len()} visibili", .Fill, .Hug, txt_st)
+        let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+        v.text_box("apikeys-hint", "Le chiavi servono a collegare script, estensione e questa app (chiave dell'amministratore per le bacheche). La chiave si vede una sola volta quando la crei: copiala subito.", .Fill, .Hug, hint_st)
+        v.row("apikeys-actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            if s.api_keys.enabled {
+                v.button_box("apikeys-toggle", "Disattiva API", .Hug, .Hug, st_nav(mut v, p, true), Msg.ApiKeyToggle)
+            } else {
+                v.button_box("apikeys-toggle", "Attiva API", .Hug, .Hug, st_nav(mut v, p, false), Msg.ApiKeyToggle)
+            }
+            v.space()
+            let f_st = st_field(mut v, p)
+            v.field("apikey-name", "Nome della nuova chiave", s.api_key_name, ui.FieldSpec { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 32.0 }, style: f_st }, |move t| Msg.ApiKeyName(move t))
+            v.button_box("apikey-create", "Crea chiave", .Hug, .Fixed { pt: 32.0 }, st_primary(mut v, p), Msg.ApiKeyCreate)
+        })
+        if !s.api_key_new.is_empty() {
+            let new_st = st_text(mut v, 12.5, ui.FACE_SEMIBOLD, p.accent_text)
+            v.text_box("apikey-new", "Nuova chiave (copiala ora, non si vedrà più): ${s.api_key_new}", .Fill, .Hug, new_st)
+        }
+    })
+    if s.api_keys.keys.is_empty() {
+        empty_hint(mut v, p, "Nessuna chiave API", "Crea una chiave qui sopra per collegare uno script o l'estensione. Se l'API è disattivata, attivala prima con il pulsante.")
+        return
+    }
+    for k in s.api_keys.keys {
+        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.xy(9.0, 7.0), radius: 0.0, corners: .Sharp })
+        v.col("apikey-card-${k.id}", ui.Box { style: card_st, w: .Fill, gap: 5.0 }, |mut v| {
+            let name_st = st_text(mut v, 13.5, ui.FACE_SEMIBOLD, p.text)
+            v.text_box("name", k.name, .Fill, .Hug, name_st)
+            let meta_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+            v.text_box("meta", "…${k.hint} · creata il ${head(k.created_at, 10u64)}", .Fill, .Hug, meta_st)
+            v.row("actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                v.button_box("del", "Revoca", .Hug, .Hug, st_small(mut v, p, false), Msg.Confirm("apikey:${k.id}"))
+            })
+            if s.confirm == "apikey:${k.id}" {
+                confirm_row(mut v, p, "Revocare la chiave «${k.name}»? Chi la usa smetterà di funzionare.")
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scheda: Telegram
+// ---------------------------------------------------------------------------
+
+fn telegram_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let panel_st = st_panel(mut v, p)
+    v.col("telegram-panel", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+        v.text("telegram-title", "Bot Telegram di NOKK", title_st)
+        let status: str = if s.telegram.configured {
+            let uname = if s.telegram.bot_username.is_empty() { "".clone() } else { " @${s.telegram.bot_username}".clone() }
+            "Bot collegato$uname · ${s.telegram.authorized_chats} chat autorizzate".clone()
+        } else { "Bot non collegato".clone() }
+        let txt_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
+        v.text_box("telegram-status", status, .Fill, .Hug, txt_st)
+        let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+        v.text_box("telegram-hint", "Incolla il token che ti dà BotFather. Dopo il collegamento genera un codice e invialo al bot con /pair per autorizzare la tua chat.", .Fill, .Hug, hint_st)
+        let f_st = st_field(mut v, p)
+        v.row("telegram-connect-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            v.field("telegram-token", "Token del bot (es. 1234:ABC…)", s.telegram_token, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: f_st }, |move t| Msg.TelegramToken(move t))
+            v.button_box("telegram-connect", "Collega bot", .Hug, .Fixed { pt: 32.0 }, st_primary(mut v, p), Msg.TelegramConnect)
+        })
+        if s.telegram.configured {
+            v.row("telegram-pair-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                v.button_box("telegram-pair", "Genera codice di abbinamento", .Hug, .Hug, st_nav(mut v, p, false), Msg.TelegramPair)
+                v.button_box("telegram-disconnect", "Scollega Telegram", .Hug, .Hug, st_small(mut v, p, false), Msg.Confirm("telegram"))
+                let pair_st = st_text(mut v, 12.5, ui.FACE_SEMIBOLD, p.accent_text)
+                if !s.telegram_pair_code.is_empty() {
+                    v.text("telegram-code", "/pair ${s.telegram_pair_code} · valido 10 minuti", pair_st)
+                }
+            })
+            if s.confirm == "telegram" {
+                confirm_row(mut v, p, "Scollegare il bot Telegram e rimuovere le chat autorizzate?")
+            }
+            v.row("telegram-reminder-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                if s.telegram.reminder_enabled {
+                    v.button_box("telegram-rem-toggle", "Promemoria materie: sì", .Hug, .Hug, st_nav(mut v, p, true), Msg.TelegramReminderToggle)
+                } else {
+                    v.button_box("telegram-rem-toggle", "Promemoria materie: no", .Hug, .Hug, st_nav(mut v, p, false), Msg.TelegramReminderToggle)
+                }
+                let tf_st = st_field(mut v, p)
+                v.field("telegram-time", "Ora (HH:MM)", s.telegram_time, ui.FieldSpec { w: .Fixed { pt: 120.0 }, h: .Fixed { pt: 32.0 }, style: tf_st }, |move t| Msg.TelegramTime(move t))
+                v.button_box("telegram-rem-save", "Salva promemoria", .Hug, .Fixed { pt: 32.0 }, st_primary(mut v, p), Msg.TelegramReminderSave)
+            })
+            let rem_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+            v.text_box("telegram-rem-note", "Il promemoria delle materie parte all'ora indicata (ora italiana) e arriva su Telegram.", .Fill, .Hug, rem_st)
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Scheda: Google Calendar
+// ---------------------------------------------------------------------------
+
+fn google_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let panel_st = st_panel(mut v, p)
+    v.col("google-panel", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+        v.text("google-title", "Google Calendar", title_st)
+        let status: str = if s.google.connected {
+            let acc = if s.google.account.is_empty() { "calendario ${s.google.calendar_id}".clone() } else { s.google.account.clone() }
+            "Google Calendar collegato · $acc".clone()
+        } else if s.google.configured { "Credenziali salvate · calendario non collegato".clone() } else { "Google Calendar non collegato".clone() }
+        let txt_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
+        v.text_box("google-status", status, .Fill, .Hug, txt_st)
+        let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+        v.text_box("google-hint", "Salva client ID e client secret del progetto Google Cloud (API Calendar abilitata). Il collegamento OAuth richiede il browser: dopo aver salvato le credenziali, apri l'indirizzo qui sotto nel browser e completa l'accesso Google.", .Fill, .Hug, hint_st)
+        form_field(mut v, p, "google-id", "Client ID", "Es. 123456-abc.apps.googleusercontent.com", s.google_client_id, |move t| Msg.GoogleId(move t))
+        form_field(mut v, p, "google-secret", "Client secret", "Segreto del client OAuth", s.google_client_secret, |move t| Msg.GoogleSecret(move t))
+        form_field(mut v, p, "google-cal", "Calendario (calendar ID)", "primary", s.google_calendar_id, |move t| Msg.GoogleCalendarId(move t))
+        v.row("google-actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            v.button_box("google-save", "Salva credenziali", .Hug, .Hug, st_primary(mut v, p), Msg.GoogleSave)
+            v.button_box("google-disconnect", "Disconnetti", .Hug, .Hug, st_nav(mut v, p, false), Msg.Confirm("google"))
+        })
+        if s.confirm == "google" {
+            confirm_row(mut v, p, "Disconnettere Google Calendar da NOKK?")
+        }
+        if !s.google.redirect_uri.is_empty() {
+            let r_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+            v.text_box("google-redirect", "URI di reindirizzamento da registrare nel client OAuth Google: ${s.google.redirect_uri}", .Fill, .Hug, r_st)
+        }
+        let connect_url = "${s.config.url.trim()}/api/google-calendar/start"
+        let c_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.accent_text)
+        v.text_box("google-connect-url", "Per collegare, apri nel browser: $connect_url", .Fill, .Hug, c_st)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Scheda: promemoria
+// ---------------------------------------------------------------------------
+
+fn reminders_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let panel_st = st_panel(mut v, p)
+    v.col("reminders-panel", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+        v.text("reminders-title", "Promemoria rapido", title_st)
+        let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+        v.text_box("reminders-hint", "Scrivi una frase come «Riunione domani alle 10» o «Scade la rata il 20»: NOKK la trasforma in una task con scadenza, come il comando /promemoria della chat web. Se Telegram è collegato ti avvisa 30 minuti prima.", .Fill, .Hug, hint_st)
+        let f_st = st_field(mut v, p)
+        v.row("reminders-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            v.field("reminder-input", "Es. Riunione domani alle 10", s.reminder_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: f_st }, |move t| Msg.ReminderInput(move t))
+            v.button_box("reminder-save", "Salva promemoria", .Hug, .Fixed { pt: 32.0 }, st_primary(mut v, p), Msg.ReminderSave)
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Scheda: MCP
+// ---------------------------------------------------------------------------
+
+fn mcp_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let panel_st = st_panel(mut v, p)
+    v.col("mcp-add", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+        v.text("mcp-title", "Server MCP", title_st)
+        let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+        v.text_box("mcp-hint", "I server MCP danno strumenti in più ai bot e a NOKK (per esempio il browser Playwright). Nome, comando e argomenti sono gli stessi del pannello del browser.", .Fill, .Hug, hint_st)
+        form_field(mut v, p, "mcp-name", "Nome", "Es. playwright", s.mcp_name, |move t| Msg.McpName(move t))
+        form_field(mut v, p, "mcp-command", "Comando", "Es. npx", s.mcp_command, |move t| Msg.McpCommand(move t))
+        form_field(mut v, p, "mcp-args", "Argomenti (separati da spazi)", "Es. -y @playwright/mcp@latest", s.mcp_args, |move t| Msg.McpArgs(move t))
+        v.row("mcp-actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            v.button_box("mcp-add-btn", "Aggiungi server", .Hug, .Hug, st_primary(mut v, p), Msg.McpAdd)
+            v.button_box("mcp-playwright", "Aggiungi Playwright (browser per i bot)", .Hug, .Hug, st_nav(mut v, p, false), Msg.McpAddPlaywright)
+        })
+        let note_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+        v.text_box("mcp-note", "Playwright aggiunge il server MCP «playwright» (npx -y @playwright/mcp@latest): serve Node e il permesso Plugin. Il test avvia il server e chiede l'elenco degli strumenti.", .Fill, .Hug, note_st)
+    })
+    if !s.mcp_test_result.is_empty() {
+        let res_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.text)
+        v.text_box("mcp-test-result", s.mcp_test_result, .Fill, .Hug, res_st)
+    }
+    if s.mcp_servers.is_empty() {
+        empty_hint(mut v, p, "Nessun server MCP", "Aggiungi un server qui sopra oppure premi «Aggiungi Playwright» per dare ai bot un browser controllato.")
+        return
+    }
+    for srv in s.mcp_servers {
+        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.xy(9.0, 7.0), radius: 0.0, corners: .Sharp })
+        v.col("mcp-card-${srv.name}", ui.Box { style: card_st, w: .Fill, gap: 5.0 }, |mut v| {
+            let name_st = st_text(mut v, 13.5, ui.FACE_SEMIBOLD, p.text)
+            let state: str = if srv.enabled { "attivo".clone() } else { "disattivato".clone() }
+            v.text_box("name", "${srv.name} · $state", .Fill, .Hug, name_st)
+            let cmd_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+            v.text_box("cmd", "${srv.command} ${join_strings(srv.args, " ")}", .Fill, .Hug, cmd_st)
+            v.row("actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                v.button_box("test", "Prova", .Hug, .Hug, st_small(mut v, p, false), Msg.McpTest(srv.name.clone()))
+                v.button_box("del", "Rimuovi", .Hug, .Hug, st_small(mut v, p, false), Msg.Confirm("mcp:${srv.name}"))
+            })
+            if s.confirm == "mcp:${srv.name}" {
+                confirm_row(mut v, p, "Rimuovere il server MCP «${srv.name}»?")
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scheda: plugin
+// ---------------------------------------------------------------------------
+
+fn plugins_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let panel_st = st_panel(mut v, p)
+    v.col("plugins-info", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+        v.text("plugins-title", "Plugin installati", title_st)
+        let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+        v.text_box("plugins-hint", "Qui vedi i plugin già installati sul server (gli stessi del pannello Plugin del browser). L'installazione, la rimozione e gli aggiornamenti dallo store restano nel browser.", .Fill, .Hug, hint_st)
+        if !s.plugins.error.is_empty() {
+            let e_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.danger)
+            v.text_box("plugins-error", s.plugins.error, .Fill, .Hug, e_st)
+        }
+    })
+    if s.plugins.installed.is_empty() {
+        empty_hint(mut v, p, "Nessun plugin installato", "Premi «Aggiorna scheda» per leggere l'elenco dal server. I plugin si installano dallo store nel browser.")
+        return
+    }
+    for pl in s.plugins.installed {
+        let card_st = v.style(ui.Style { bg: .Some(p.panel_forte), border_w: 1.0, border: .Some(p.border), pad: ui.Insets.xy(9.0, 7.0), radius: 0.0, corners: .Sharp })
+        v.row("plugin-${pl.name}", ui.Box { style: card_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+            let name_st = st_text(mut v, 13.5, ui.FACE_SEMIBOLD, p.text)
+            v.text_box("name", pl.name, .Fill, .Hug, name_st)
+            let ver_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+            v.text("ver", "v${pl.version}", ver_st)
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scheda: macchina
+// ---------------------------------------------------------------------------
+
+fn machine_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let panel_st = st_panel(mut v, p)
+    v.col("machine-info", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+        v.text("machine-title", "Stato della macchina che esegue NOKK", title_st)
+        let txt_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
+        if s.system.operating_system.is_empty() {
+            v.text_box("machine-empty", "Premi «Stato» per leggere sistema, memoria, disco e batteria dal server NOKK.", .Fill, .Hug, st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2))
+        } else {
+            v.text_box("machine-os", "Sistema: ${s.system.operating_system} · Python ${s.system.python_version} · ${s.system.processor_count} processori", .Fill, .Hug, txt_st)
+            if s.system.memory_used_percent is .Some(pct) {
+                v.text_box("machine-mem", "Memoria usata: ${format_f64(pct, 1)}%", .Fill, .Hug, txt_st)
+            }
+            v.text_box("machine-disk", "Disco: ${format_gb(s.system.disk_free)} liberi su ${format_gb(s.system.disk_total)}", .Fill, .Hug, txt_st)
+            if s.system.uptime_seconds is .Some(sec) {
+                let hours = sec / 3600i64
+                v.text_box("machine-uptime", "Accesa da circa ${hours} ore", .Fill, .Hug, txt_st)
+            }
+            if s.system.cpu_temperature_c is .Some(temp) {
+                v.text_box("machine-temp", "Temperatura CPU: ${format_f64(temp, 1)} °C", .Fill, .Hug, txt_st)
+            }
+        }
+        v.row("machine-row1", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            v.button_box("machine-refresh", "Stato", .Hug, .Hug, st_small(mut v, p, false), Msg.MachineStatus)
+            v.button_box("machine-processes", "Processi", .Hug, .Hug, st_small(mut v, p, false), Msg.MachineAction("processes"))
+            v.button_box("machine-network", "Rete", .Hug, .Hug, st_small(mut v, p, false), Msg.MachineAction("network"))
+            v.button_box("machine-vol-up", "Volume su", .Hug, .Hug, st_small(mut v, p, false), Msg.MachineAction("volume_up"))
+            v.button_box("machine-vol-down", "Volume giù", .Hug, .Hug, st_small(mut v, p, false), Msg.MachineAction("volume_down"))
+            v.button_box("machine-mute", "Muto", .Hug, .Hug, st_small(mut v, p, false), Msg.MachineAction("mute"))
+            v.button_box("machine-lock", "Blocca schermo", .Hug, .Hug, st_small(mut v, p, false), Msg.Confirm("lock"))
+        })
+        let hint_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+        v.text_box("machine-hint", "I comandi arrivano al server NOKK e agiscono sulla macchina su cui gira NOKK (la stessa cosa che fa la pagina del browser).", .Fill, .Hug, hint_st)
+    })
+    if s.confirm == "lock" {
+        confirm_row(mut v, p, "Bloccare lo schermo della macchina che esegue NOKK?")
+    }
+    if !s.machine_output.is_empty() {
+        let out_panel = st_panel(mut v, p)
+        v.col("machine-output", ui.Box { style: out_panel, w: .Fill, gap: 4.0 }, |mut v| {
+            let lbl_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.text2)
+            v.text("machine-out-lbl", "RISULTATO", lbl_st)
+            let out_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text)
+            render_text(mut v, "machine-out", s.machine_output, out_st)
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scheda: export
+// ---------------------------------------------------------------------------
+
+fn export_tab(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let panel_st = st_panel(mut v, p)
+    v.col("export-panel", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+        v.text("export-title", "Export e backup", title_st)
+        let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+        v.text_box("export-hint", "Il browser scarica il backup JSON completo di NOKK e il file del calendario .ics. L'app nativa li salva nella cartella da cui è stata avviata, con gli stessi nomi.", .Fill, .Hug, hint_st)
+        v.row("export-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+            v.button_box("export-backup", "Esporta backup JSON", .Hug, .Hug, st_primary(mut v, p), Msg.ExportBackup)
+            v.button_box("export-ics", "Esporta calendario (.ics)", .Hug, .Hug, st_nav(mut v, p, false), Msg.ExportIcs)
+        })
+        let note_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+        v.text_box("export-note", "File creati: nokk-backup.json e nokk-calendario.ics. Il backup contiene anche dati personali e chiavi: tienilo al sicuro.", .Fill, .Hug, note_st)
+        if !s.export_status.is_empty() {
+            let st_st = st_text(mut v, 12.5, ui.FACE_MEDIUM, p.text)
+            v.text_box("export-status", s.export_status, .Fill, .Hug, st_st)
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: apertura e aggiornamento delle schede
+// ---------------------------------------------------------------------------
+
+fn load_more_tab(mut s: AppState, announce: bool) needs { http.Client } {
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    match s.more_tab {
+        MoreTab.Procedures => {
+            let r = try list_workflows_web(s.config)
+            match r {
+                .Ok(rep) => {
+                    s.workflows = rep.workflows
+                    if announce { set_ok(mut s, "Procedure aggiornate (${s.workflows.len()}).") }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        MoreTab.SharedMemory => {
+            let r = try list_shared_memory(s.config)
+            match r {
+                .Ok(rep) => {
+                    s.shared_memories = rep.memories
+                    if announce { set_ok(mut s, "Memoria condivisa aggiornata (${s.shared_memories.len()} ricordi).") }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        MoreTab.Models => {
+            let r1 = try get_web_config(s.config)
+            match r1 {
+                .Ok(c) => { s.web_config = c }
+                .Err(e) => { set_error(mut s, e.message()); return }
+            }
+            let r2 = try get_models(s.config)
+            match r2 {
+                .Ok(cat) => {
+                    s.model_catalog = cat
+                    if s.model_input.is_empty() { s.model_input = s.model_catalog.current.clone() }
+                    if announce { set_ok(mut s, "Modelli aggiornati. In uso: ${s.model_catalog.current}.") }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        MoreTab.ApiKeys => {
+            let r = try get_api_keys(s.config)
+            match r {
+                .Ok(k) => {
+                    s.api_keys = k
+                    if announce { set_ok(mut s, "Chiavi API aggiornate.") }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        MoreTab.Telegram => {
+            let r = try get_telegram(s.config)
+            match r {
+                .Ok(t) => {
+                    s.telegram = t
+                    if s.telegram.reminder_time.is_empty() { s.telegram_time = "07:00".clone() } else { s.telegram_time = s.telegram.reminder_time.clone() }
+                    if announce { set_ok(mut s, "Stato Telegram aggiornato.") }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        MoreTab.Google => {
+            let r = try get_google_calendar(s.config)
+            match r {
+                .Ok(g) => {
+                    let g_cid = g.client_id.clone()
+                    let g_cal = g.calendar_id.clone()
+                    s.google = g
+                    if !g_cid.is_empty() { s.google_client_id = g_cid }
+                    if !g_cal.is_empty() { s.google_calendar_id = g_cal }
+                    if s.google_client_secret.is_empty() { s.google_client_secret = "" }
+                    if announce { set_ok(mut s, "Stato Google Calendar aggiornato.") }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        MoreTab.Reminders => {
+            if announce { set_ok(mut s, "Scrivi un promemoria e premi Salva promemoria.") }
+        }
+        MoreTab.Mcp => {
+            let r = try get_mcp(s.config)
+            match r {
+                .Ok(m) => {
+                    s.mcp_servers = m.servers
+                    if announce { set_ok(mut s, "Server MCP aggiornati (${s.mcp_servers.len()}).") }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        MoreTab.Plugins => {
+            let r = try get_plugins(s.config)
+            match r {
+                .Ok(pl) => {
+                    s.plugins = pl
+                    if announce { set_ok(mut s, "Plugin aggiornati (${s.plugins.installed.len()} installati).") }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        MoreTab.Machine => {
+            let r = try get_system(s.config)
+            match r {
+                .Ok(sys) => {
+                    s.system = sys
+                    if announce { set_ok(mut s, "Stato macchina aggiornato.") }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        MoreTab.Export => {
+            if announce { set_ok(mut s, "Scegli cosa esportare.") }
+        }
+    }
+}
+
+fn open_more_tab(mut s: AppState, tab: MoreTab) needs { http.Client } {
+    s.screen = Screen.More
+    s.more_tab = tab
+    s.confirm = ""
+    load_more_tab(mut s, true)
+}
+
+fn refresh_more(mut s: AppState) needs { http.Client } {
+    load_more_tab(mut s, true)
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: procedure
+// ---------------------------------------------------------------------------
+
+fn close_wf_editor(mut s: AppState) {
+    s.wf_edit_open = false
+    s.wf_edit_id = ""
+    s.wf_name = ""
+    s.wf_prompt = ""
+    s.wf_sched_enabled = false
+    s.wf_sched_time = "07:00"
+    s.wf_sched_days.clear()
+    s.confirm = ""
+}
+
+fn wf_editor_new(mut s: AppState) {
+    close_wf_editor(mut s)
+    s.wf_edit_open = true
+    set_ok(mut s, "Nuova procedura: compila i campi e premi Salva procedura.")
+}
+
+fn wf_editor_edit(mut s: AppState, id: str) {
+    for w in s.workflows {
+        if w.id == id {
+            close_wf_editor(mut s)
+            s.wf_edit_open = true
+            s.wf_edit_id = w.id.clone()
+            s.wf_name = w.name.clone()
+            s.wf_prompt = w.prompt.clone()
+            s.wf_sched_enabled = w.schedule_enabled
+            s.wf_sched_time = if w.schedule_time.is_empty() { "07:00".clone() } else { w.schedule_time.clone() }
+            for d in w.schedule_days { s.wf_sched_days.push(d) }
+            set_ok(mut s, "Modifica la procedura e premi Salva procedura.")
+            return
+        }
+    }
+    set_error(mut s, "Procedura non trovata nell'elenco caricato. Premi Aggiorna scheda.")
+}
+
+fn wf_toggle_day(mut s: AppState, day: i64) {
+    let out: Vec<i64> = Vec.new<i64>()
+    let found = false
+    for d in s.wf_sched_days {
+        if d == day { found = true } else { out.push(d) }
+    }
+    if !found { out.push(day) }
+    s.wf_sched_days = out
+}
+
+fn wf_save_action(mut s: AppState) needs { http.Client } {
+    let name = s.wf_name.trim()
+    if name.is_empty() {
+        set_error(mut s, "Scrivi il nome della procedura.")
+        return
+    }
+    let prompt = s.wf_prompt.trim()
+    if prompt.is_empty() {
+        set_error(mut s, "Scrivi cosa deve fare la procedura.")
+        return
+    }
+    let time = s.wf_sched_time.trim()
+    if s.wf_sched_enabled {
+        if !valid_time(time) {
+            set_error(mut s, "L'ora della programmazione deve essere nel formato HH:MM, per esempio 07:00.")
+            return
+        }
+        if s.wf_sched_days.is_empty() {
+            set_error(mut s, "Scegli almeno un giorno per la programmazione.")
+            return
+        }
+    }
+    let r = try save_workflow_web(s.config, s.wf_edit_id.clone(), name.clone(), prompt.clone(), s.wf_sched_enabled, if time.is_empty() { "07:00".clone() } else { time.clone() }, s.wf_sched_days.clone())
+    match r {
+        .Ok(rep) => {
+            s.workflows = rep.workflows
+            close_wf_editor(mut s)
+            set_ok(mut s, "Procedura «${short(name, 50u64)}» salvata.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn wf_run_action(mut s: AppState, id: str) needs { http.Client } {
+    let r = try run_workflow_web(s.config, id)
+    match r {
+        .Ok(_) => set_ok(mut s, "Procedura avviata. Il risultato compare tra poco in «Ultima esecuzione»: premi Aggiorna scheda."),
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn wf_delete_action(mut s: AppState, id: str) needs { http.Client } {
+    let r = try delete_workflow_web(s.config, id)
+    match r {
+        .Ok(rep) => {
+            s.workflows = rep.workflows
+            if s.wf_edit_id == id { close_wf_editor(mut s) }
+            s.confirm = ""
+            set_ok(mut s, "Procedura eliminata.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: memoria condivisa
+// ---------------------------------------------------------------------------
+
+fn shared_add_action(mut s: AppState) needs { http.Client } {
+    let text = s.shared_input.trim()
+    if text.is_empty() {
+        set_error(mut s, "Scrivi il ricordo da salvare in memoria condivisa.")
+        return
+    }
+    let r = try add_shared_memory(s.config, text)
+    match r {
+        .Ok(rep) => {
+            s.shared_memories = rep.memories
+            s.shared_input = ""
+            if rep.already_saved {
+                set_ok(mut s, "Questo ricordo è già in memoria condivisa.")
+            } else {
+                set_ok(mut s, "Ricordo salvato in memoria condivisa.")
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn shared_edit_start(mut s: AppState, id: str) {
+    for m in s.shared_memories {
+        if m.id == id {
+            s.shared_edit_id = m.id.clone()
+            s.shared_input = m.text.clone()
+            s.confirm = ""
+            set_ok(mut s, "Modifica il ricordo e premi Salva modifica.")
+            return
+        }
+    }
+    set_error(mut s, "Ricordo non trovato. Premi Aggiorna scheda.")
+}
+
+fn shared_save_action(mut s: AppState) needs { http.Client } {
+    if s.shared_edit_id.is_empty() { return }
+    let text = s.shared_input.trim()
+    if text.is_empty() {
+        set_error(mut s, "Scrivi il testo del ricordo.")
+        return
+    }
+    let r = try update_shared_memory(s.config, s.shared_edit_id.clone(), text)
+    match r {
+        .Ok(rep) => {
+            s.shared_memories = rep.memories
+            s.shared_edit_id = ""
+            s.shared_input = ""
+            set_ok(mut s, "Ricordo aggiornato.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn shared_delete_action(mut s: AppState, id: str) needs { http.Client } {
+    let r = try delete_shared_memory(s.config, id)
+    match r {
+        .Ok(rep) => {
+            s.shared_memories = rep.memories
+            if s.shared_edit_id == id {
+                s.shared_edit_id = ""
+                s.shared_input = ""
+            }
+            s.confirm = ""
+            set_ok(mut s, "Ricordo eliminato dalla memoria condivisa.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: modelli
+// ---------------------------------------------------------------------------
+
+fn model_save_action(mut s: AppState) needs { http.Client } {
+    let chosen = s.model_input.trim()
+    if chosen.is_empty() {
+        set_error(mut s, "Scegli un modello dall'elenco o scrivine il nome.")
+        return
+    }
+    let r = try set_model(s.config, chosen)
+    match r {
+        .Ok(cat) => {
+            s.model_catalog = cat
+            s.model_input = s.model_catalog.current.clone()
+            let r2 = try get_web_config(s.config)
+            match r2 {
+                .Ok(c) => { s.web_config = c }
+                .Err(_) => {}
+            }
+            set_ok(mut s, "Modello aggiornato: ${s.model_catalog.current}.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: chiavi API
+// ---------------------------------------------------------------------------
+
+fn api_key_toggle_action(mut s: AppState) needs { http.Client } {
+    let r = try set_api_enabled(s.config, !s.api_keys.enabled)
+    match r {
+        .Ok(k) => {
+            s.api_keys = k
+            if s.api_keys.enabled {
+                set_ok(mut s, "API attivata.")
+            } else {
+                set_ok(mut s, "API disattivata.")
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn api_key_create_action(mut s: AppState) needs { http.Client } {
+    let name = s.api_key_name.trim()
+    let final_name = if name.is_empty() { "Chiave API".clone() } else { name.clone() }
+    let r = try create_api_key(s.config, final_name)
+    match r {
+        .Ok(k) => {
+            s.api_key_new = k.key.clone()
+            s.api_key_name = ""
+            let r2 = try get_api_keys(s.config)
+            match r2 {
+                .Ok(full) => { s.api_keys = full }
+                .Err(e) => set_error(mut s, e.message())
+            }
+            if !s.status_error { set_ok(mut s, "Chiave API creata: copiala ora, non si vedrà più.") }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn api_key_revoke_action(mut s: AppState, id: str) needs { http.Client } {
+    let r = try revoke_api_key(s.config, id)
+    match r {
+        .Ok(k) => {
+            s.api_keys = k
+            s.confirm = ""
+            set_ok(mut s, "Chiave API revocata.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: Telegram
+// ---------------------------------------------------------------------------
+
+fn telegram_connect_action(mut s: AppState) needs { http.Client } {
+    let token = s.telegram_token.trim()
+    if token.is_empty() {
+        set_error(mut s, "Inserisci il token fornito da BotFather.")
+        return
+    }
+    let r = try telegram_connect(s.config, token)
+    match r {
+        .Ok(_) => {
+            s.telegram_token = ""
+            s.telegram_pair_code = ""
+            let r2 = try get_telegram(s.config)
+            match r2 {
+                .Ok(t) => {
+                    s.telegram = t
+                    s.telegram_time = if s.telegram.reminder_time.is_empty() { "07:00".clone() } else { s.telegram.reminder_time.clone() }
+                    set_ok(mut s, "Bot Telegram collegato.")
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn telegram_pair_action(mut s: AppState) needs { http.Client } {
+    let r = try telegram_pair(s.config)
+    match r {
+        .Ok(t) => {
+            s.telegram_pair_code = t.code.clone()
+            set_ok(mut s, "Codice di abbinamento generato: invialo al bot con /pair ${t.code}. Valido 10 minuti.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn telegram_disconnect_action(mut s: AppState) needs { http.Client } {
+    let r = try telegram_disconnect(s.config)
+    match r {
+        .Ok(_) => {
+            s.telegram_pair_code = ""
+            s.confirm = ""
+            let r2 = try get_telegram(s.config)
+            match r2 {
+                .Ok(t) => { s.telegram = t }
+                .Err(e) => set_error(mut s, e.message())
+            }
+            if !s.status_error { set_ok(mut s, "Bot Telegram scollegato.") }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn telegram_reminder_action(mut s: AppState) needs { http.Client } {
+    let time = s.telegram_time.trim()
+    if !valid_time(time) {
+        set_error(mut s, "Scegli un orario valido per il promemoria (HH:MM).")
+        return
+    }
+    let r = try telegram_reminder(s.config, s.telegram.reminder_enabled, time)
+    match r {
+        .Ok(_) => {
+            let r2 = try get_telegram(s.config)
+            match r2 {
+                .Ok(t) => {
+                    s.telegram = t
+                    if s.telegram.reminder_enabled {
+                        set_ok(mut s, "Promemoria materie attivo alle ${s.telegram.reminder_time}, ora italiana.")
+                    } else {
+                        set_ok(mut s, "Promemoria materie disattivato.")
+                    }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn telegram_reminder_toggle(mut s: AppState) needs { http.Client } {
+    let want = !s.telegram.reminder_enabled
+    let time = if s.telegram_time.trim().is_empty() { "07:00".clone() } else { s.telegram_time.trim().clone() }
+    if !valid_time(time) {
+        set_error(mut s, "Scegli un orario valido per il promemoria (HH:MM).")
+        return
+    }
+    let r = try telegram_reminder(s.config, want, time)
+    match r {
+        .Ok(_) => {
+            let r2 = try get_telegram(s.config)
+            match r2 {
+                .Ok(t) => {
+                    s.telegram = t
+                    if s.telegram.reminder_enabled {
+                        set_ok(mut s, "Promemoria materie attivo alle ${s.telegram.reminder_time}, ora italiana.")
+                    } else {
+                        set_ok(mut s, "Promemoria materie disattivato.")
+                    }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: Google Calendar
+// ---------------------------------------------------------------------------
+
+fn google_save_action(mut s: AppState) needs { http.Client } {
+    let cid = s.google_client_id.trim()
+    let secret = s.google_client_secret.trim()
+    let cal = s.google_calendar_id.trim()
+    let r = try save_google_calendar(s.config, cid, secret, if cal.is_empty() { "primary".clone() } else { cal.clone() })
+    match r {
+        .Ok(g) => {
+            let g_cid = g.client_id.clone()
+            let g_cal = g.calendar_id.clone()
+            s.google = g
+            s.google_client_secret = ""
+            if !g_cid.is_empty() { s.google_client_id = g_cid }
+            if !g_cal.is_empty() { s.google_calendar_id = g_cal }
+            set_ok(mut s, "Credenziali Google Calendar salvate. Per collegare, apri l'indirizzo mostrato qui sotto nel browser.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn google_disconnect_action(mut s: AppState) needs { http.Client } {
+    let r = try disconnect_google_calendar(s.config)
+    match r {
+        .Ok(g) => {
+            s.google = g
+            s.confirm = ""
+            set_ok(mut s, "Google Calendar disconnesso.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: promemoria
+// ---------------------------------------------------------------------------
+
+fn reminder_save_action(mut s: AppState) needs { http.Client } {
+    let text = s.reminder_input.trim()
+    if text.is_empty() {
+        set_error(mut s, "Scrivi il promemoria, per esempio «Riunione domani alle 10».")
+        return
+    }
+    let r = try send_reminder(s.config, text)
+    match r {
+        .Ok(rep) => {
+            let title = match rep.item {
+                .Some(it) => if it.title.is_empty() { text.clone() } else { it.title.clone() }
+                .None => text.clone()
+            }
+            s.reminder_input = ""
+            set_ok(mut s, "Promemoria salvato: «${short(title, 60u64)}» — ${rep.label}.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: MCP e plugin
+// ---------------------------------------------------------------------------
+
+fn mcp_add_action(mut s: AppState) needs { http.Client } {
+    let name = s.mcp_name.trim()
+    let command = s.mcp_command.trim()
+    if name.is_empty() {
+        set_error(mut s, "Scrivi il nome del server MCP.")
+        return
+    }
+    if command.is_empty() {
+        set_error(mut s, "Scrivi il comando del server MCP, per esempio npx.")
+        return
+    }
+    let args = split_args(s.mcp_args.trim())
+    let r = try add_mcp(s.config, name.clone(), command.clone(), args)
+    match r {
+        .Ok(m) => {
+            s.mcp_servers = m.servers
+            s.mcp_name = ""
+            s.mcp_command = ""
+            s.mcp_args = ""
+            s.mcp_test_result = ""
+            set_ok(mut s, "Server MCP «${short(name, 40u64)}» aggiunto.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn mcp_add_playwright(mut s: AppState) needs { http.Client } {
+    for srv in s.mcp_servers {
+        if srv.name == "playwright" {
+            set_error(mut s, "Esiste già un server MCP «playwright»: usa Prova per verificarlo.")
+            return
+        }
+    }
+    let args: Vec<str> = Vec.new<str>()
+    args.push("-y".clone())
+    args.push("@playwright/mcp@latest".clone())
+    let r = try add_mcp(s.config, "playwright", "npx", args)
+    match r {
+        .Ok(m) => {
+            s.mcp_servers = m.servers
+            s.mcp_test_result = ""
+            set_ok(mut s, "Browser aggiunto: i bot lo useranno dalla prossima richiesta (serve Node e il permesso Plugin).")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn mcp_remove_action(mut s: AppState, name: str) needs { http.Client } {
+    let r = try remove_mcp(s.config, name)
+    match r {
+        .Ok(m) => {
+            s.mcp_servers = m.servers
+            s.confirm = ""
+            s.mcp_test_result = ""
+            set_ok(mut s, "Server MCP rimosso.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn mcp_test_action(mut s: AppState, name: str) needs { http.Client } {
+    let r = try test_mcp(s.config, name)
+    match r {
+        .Ok(t) => {
+            if t.ok {
+                let list = join_strings(t.tools, ", ")
+                if list.is_empty() {
+                    s.mcp_test_result = "Test di «${name}»: ok, nessuno strumento elencato."
+                } else {
+                    s.mcp_test_result = "Test di «${name}»: ok · strumenti: ${short(list, 300u64)}"
+                }
+                set_ok(mut s, "Test del server MCP «${short(name, 40u64)}» riuscito.")
+            } else {
+                let err: str = if t.error.trim().is_empty() { "errore sconosciuto".clone() } else { t.error.clone() }
+                s.mcp_test_result = "Test di «${name}» non riuscito: ${short(err, 300u64)}"
+                set_error(mut s, "Test del server MCP non riuscito: ${short(err, 160u64)}")
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: export e macchina
+// ---------------------------------------------------------------------------
+
+fn export_backup_action(mut s: AppState) needs { http.Client, std.sys.Fs } {
+    let r = try web_get_text(s.config, "/api/export")
+    match r {
+        .Ok(text) => {
+            let saved = try std.sys.write_text("nokk-backup.json", text)
+            match saved {
+                .Ok(_) => {
+                    s.export_status = "Backup salvato in nokk-backup.json accanto all'avvio dell'app."
+                    set_ok(mut s, "Backup JSON salvato in nokk-backup.json.")
+                }
+                .Err(_) => {
+                    s.export_status = "Non riesco a scrivere nokk-backup.json nella cartella corrente."
+                    set_error(mut s, s.export_status.clone())
+                }
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn export_ics_action(mut s: AppState) needs { http.Client, std.sys.Fs } {
+    let r = try web_get_text(s.config, "/api/calendar.ics")
+    match r {
+        .Ok(text) => {
+            let saved = try std.sys.write_text("nokk-calendario.ics", text)
+            match saved {
+                .Ok(_) => {
+                    s.export_status = "Calendario salvato in nokk-calendario.ics accanto all'avvio dell'app."
+                    set_ok(mut s, "Calendario .ics salvato in nokk-calendario.ics.")
+                }
+                .Err(_) => {
+                    s.export_status = "Non riesco a scrivere nokk-calendario.ics nella cartella corrente."
+                    set_error(mut s, s.export_status.clone())
+                }
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn machine_status_action(mut s: AppState) needs { http.Client } {
+    let r = try get_system(s.config)
+    match r {
+        .Ok(sys) => {
+            s.system = sys
+            set_ok(mut s, "Stato macchina aggiornato.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn machine_action_action(mut s: AppState, action: str) needs { http.Client } {
+    let r = try machine_action(s.config, action.clone())
+    match r {
+        .Ok(rep) => {
+            let text: str = if !rep.output.is_empty() { rep.output.clone() } else if !rep.message.is_empty() { rep.message.clone() } else { "Comando eseguito.".clone() }
+            s.machine_output = text.clone()
+            s.confirm = ""
+            if !s.machine_output.is_empty() {
+                set_ok(mut s, short(if rep.message.is_empty() { "Comando eseguito." } else { rep.message.clone() }, 160u64))
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}

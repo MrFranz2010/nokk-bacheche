@@ -41,6 +41,15 @@ fn chat_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 } else {
                     v.text("chat-state", "Pronta", state_st)
                 }
+                if !s.active_bot_id.is_empty() {
+                    let bname = match find_bot(s, s.active_bot_id) {
+                        .Some(b) => bot_title(b)
+                        .None => "Bot".clone()
+                    }
+                    let chip_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.accent_text)
+                    v.text_box("chat-bot-chip", short("Bot: $bname", 40u64), .Hug, .Hug, chip_st)
+                    v.button_box("chat-bot-off", "Chat normale", .Hug, .Hug, st_small(mut v, p, false), Msg.BotUse(""))
+                }
                 v.space()
                 if s.chat_busy {
                     v.button_box("chat-cancel", "Annulla richiesta", .Hug, .Hug, st_nav(mut v, p, false), Msg.ChatCancel)
@@ -187,7 +196,7 @@ fn send_chat(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { http.Client } {
     s.chat_partial = ""
     s.chat_status = "running".clone()
     let payload = chat_payload(s.chat, 40u64)
-    let r = try start_chat(s.config, payload)
+    let r = try start_chat_with_bot(s.config, payload, s.active_bot_id.clone())
     match r {
         .Ok(job_id) => {
             if job_id.is_empty() {

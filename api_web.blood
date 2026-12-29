@@ -1,0 +1,750 @@
+/// Client per le rotte web di NOKK (`/api/bots`, `/api/bot-pipelines`, `/api/workflows`, ...).
+/// Il server accetta la sessione web oppure HTTP Basic (utente e password web salvati in
+/// Impostazioni). Le chiamate `/api/v1` restano in api.blood.
+namespace nokkdesk
+
+// ---------------------------------------------------------------------------
+// Trasporto web
+// ---------------------------------------------------------------------------
+
+fn web_url(cfg: Config, path: str) -> str {
+    "${cfg.url.trim()}$path"
+}
+
+priv fn web_authed(move req: http.ClientRequest, cfg: Config) -> http.ClientRequest fails { ApiError } {
+    let r = try { req.with_header("Accept", "application/json")? } catch { _ => fail ApiError.InvalidKey }
+    if !cfg.has_web_login() {
+        return r.with_timeout(http.ClientTimeout { total_ms: 20_000 })
+    }
+    let user = if cfg.web_user.trim().is_empty() { "nokk".clone() } else { cfg.web_user.trim().clone() }
+    let creds = base64_encode("$user:${cfg.web_password.trim()}")
+    let value = "Basic $creds"
+    let r2 = try { r.with_header("Authorization", value)? } catch { _ => fail ApiError.InvalidKey }
+    r2.with_timeout(http.ClientTimeout { total_ms: 20_000 })
+}
+
+@derive(std.Json)
+struct WebErrorBody {
+    error: str = ""
+}
+
+priv fn web_decode<T: std.Json>(resp: http.ClientResponse) -> T fails { ApiError } {
+    let status: u16 = resp.status
+    let text: str = try { resp.text()? } catch { e => fail ApiError.BadResponse { detail: e.describe() } }
+    if status < 200u16 || status >= 300u16 {
+        let parsed = try std.json.decode<WebErrorBody>(text)
+        let msg: str = match parsed {
+            .Ok(b) => b.error
+            .Err(_) => ""
+        }
+        if status == 401u16 { fail ApiError.WebLogin }
+        if status == 404u16 { fail ApiError.NotFound }
+        if msg.trim().is_empty() { fail ApiError.Server { status, message: "codice HTTP $status" } }
+        fail ApiError.Server { status, message: msg }
+    }
+    let out = try std.json.decode<T>(text)
+    match out {
+        .Ok(v) => v
+        .Err(_) => fail ApiError.BadResponse { detail: "il corpo della risposta non è JSON valido" }
+    }
+}
+
+priv fn web_send<T: std.Json>(move req: http.ClientRequest) -> T needs { http.Client } fails { ApiError } {
+    let resp = try { http.Client.execute(req)? } catch { e => fail ApiError.Unreachable { detail: e.describe() } }
+    web_decode<T>(resp)?
+}
+
+pub fn web_get<T: std.Json>(cfg: Config, path: str) -> T needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let req = web_authed(http.ClientRequest.get(web_url(cfg, path)), cfg)?
+    web_send<T>(req)?
+}
+
+pub fn web_post<B: std.Json, T: std.Json>(cfg: Config, path: str, body: B) -> T needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let payload = std.json.encode<B>(body)
+    let base = http.ClientRequest.post(web_url(cfg, path)).with_json_body(payload)
+    let req = web_authed(base, cfg)?
+    web_send<T>(req)?
+}
+
+pub fn web_delete<T: std.Json>(cfg: Config, path: str) -> T needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let req = web_authed(http.ClientRequest.delete(web_url(cfg, path)), cfg)?
+    web_send<T>(req)?
+}
+
+/// GET su una rotta web e testo grezzo (per esempio `/api/export` e `/api/calendar.ics`).
+pub fn web_get_text(cfg: Config, path: str) -> str needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let req = web_authed(http.ClientRequest.get(web_url(cfg, path)), cfg)?
+    let resp = try { http.Client.execute(req)? } catch { e => fail ApiError.Unreachable { detail: e.describe() } }
+    let status: u16 = resp.status
+    let text: str = try { resp.text()? } catch { e => fail ApiError.BadResponse { detail: e.describe() } }
+    if status < 200u16 || status >= 300u16 {
+        let parsed = try std.json.decode<WebErrorBody>(text)
+        let msg: str = match parsed {
+            .Ok(b) => b.error
+            .Err(_) => ""
+        }
+        if status == 401u16 { fail ApiError.WebLogin }
+        if msg.trim().is_empty() { fail ApiError.Server { status, message: "codice HTTP $status" } }
+        fail ApiError.Server { status, message: msg }
+    }
+    text
+}
+
+// ---------------------------------------------------------------------------
+// Bot
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct BotTools {
+    pub terminal: bool = false
+    pub app_tools: bool = true
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct BotSchedule {
+    pub enabled: bool = false
+    pub time: str = "07:00"
+    pub days: Vec<i64> = []
+    pub prompt: str = ""
+    pub last_run: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct BotRun {
+    pub at: str = ""
+    pub status: str = ""
+    pub text: str = ""
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Bot {
+    pub id: str = ""
+    pub name: str = ""
+    pub emoji: str = ""
+    pub role: str = ""
+    pub tools: BotTools = BotTools {}
+    pub schedule: BotSchedule = BotSchedule {}
+    pub memory: Vec<str> = []
+    pub notify_webhook: str = ""
+    pub runs: Vec<BotRun> = []
+    pub owner: str = ""
+    pub created_at: str = ""
+    pub updated_at: str = ""
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct BotTemplate {
+    pub name: str = ""
+    pub emoji: str = ""
+    pub role: str = ""
+    pub tools: BotTools = BotTools {}
+    pub schedule_prompt: str = ""
+}
+
+@derive(std.Json)
+pub struct BotsPayload {
+    pub bots: Vec<Bot> = []
+    pub templates: Vec<BotTemplate> = []
+}
+
+@derive(std.Json)
+pub struct BotsReply {
+    pub ok: bool = false
+    pub bots: Vec<Bot> = []
+    pub templates: Vec<BotTemplate> = []
+}
+
+@derive(std.Json)
+pub struct BotToolsIn {
+    pub terminal: bool
+    pub app_tools: bool
+}
+
+@derive(std.Json)
+pub struct BotScheduleIn {
+    pub enabled: bool
+    pub time: str
+    pub days: Vec<i64>
+    pub prompt: str
+}
+
+/// Corpo di `{action:"save", bot: ...}` accettato da `POST /api/bots`.
+@derive(std.Json)
+pub struct BotIn {
+    pub id: str
+    pub name: str
+    pub emoji: str
+    pub role: str
+    pub tools: BotToolsIn
+    pub schedule: BotScheduleIn
+    pub memory: Vec<str>
+    pub notify_webhook: str
+}
+
+@derive(std.Json)
+struct BotSaveEnvelope {
+    action: str
+    bot: BotIn
+}
+
+@derive(std.Json)
+struct BotIdBody {
+    action: str
+    id: str
+}
+
+pub fn list_bots_web(cfg: Config) -> BotsPayload needs { http.Client } fails { ApiError } {
+    web_get<BotsPayload>(cfg, "/api/bots")?
+}
+
+pub fn save_bot_web(cfg: Config, move input: BotIn) -> BotsReply needs { http.Client } fails { ApiError } {
+    web_post<BotSaveEnvelope, BotsReply>(cfg, "/api/bots", BotSaveEnvelope { action: "save".clone(), bot: input })?
+}
+
+pub fn delete_bot_web(cfg: Config, id: str) -> BotsReply needs { http.Client } fails { ApiError } {
+    web_post<BotIdBody, BotsReply>(cfg, "/api/bots", BotIdBody { action: "delete".clone(), id: id.clone() })?
+}
+
+pub fn run_bot_web(cfg: Config, id: str) -> BotsReply needs { http.Client } fails { ApiError } {
+    web_post<BotIdBody, BotsReply>(cfg, "/api/bots", BotIdBody { action: "run".clone(), id: id.clone() })?
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline tra bot
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PipeBots {
+    pub idea: str = ""
+    pub build: str = ""
+    pub review: str = ""
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PipeNames {
+    pub idea: str = ""
+    pub build: str = ""
+    pub review: str = ""
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PipeStages {
+    pub ideas: str = ""
+    pub build: str = ""
+    pub review: str = ""
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Pipeline {
+    pub id: str = ""
+    pub owner: str = ""
+    pub topic: str = ""
+    pub bots: PipeBots = PipeBots {}
+    pub names: PipeNames = PipeNames {}
+    pub allow_terminal: bool = false
+    pub status: str = ""
+    pub choice: str = ""
+    pub stages: PipeStages = PipeStages {}
+    pub report: str = ""
+    pub error: str = ""
+    pub created_at: str = ""
+    pub updated_at: str = ""
+}
+
+@derive(std.Json)
+pub struct PipelinesReply {
+    pub ok: bool = false
+    pub pipelines: Vec<Pipeline> = []
+}
+
+@derive(std.Json)
+struct PipeCreateBody {
+    action: str
+    topic: str
+    idea_bot: str
+    build_bot: str
+    review_bot: str
+    allow_terminal: bool
+}
+
+@derive(std.Json)
+struct PipeChooseBody {
+    action: str
+    id: str
+    choice: str
+}
+
+@derive(std.Json)
+struct PipeDeleteBody {
+    action: str
+    id: str
+}
+
+pub fn list_pipelines_web(cfg: Config) -> PipelinesReply needs { http.Client } fails { ApiError } {
+    web_get<PipelinesReply>(cfg, "/api/bot-pipelines")?
+}
+
+pub fn create_pipeline_web(cfg: Config, topic: str, idea_bot: str, build_bot: str, review_bot: str, allow_terminal: bool) -> PipelinesReply needs { http.Client } fails { ApiError } {
+    web_post<PipeCreateBody, PipelinesReply>(cfg, "/api/bot-pipelines", PipeCreateBody { action: "create".clone(), topic: topic.clone(), idea_bot: idea_bot.clone(), build_bot: build_bot.clone(), review_bot: review_bot.clone(), allow_terminal })?
+}
+
+pub fn choose_pipeline_web(cfg: Config, id: str, choice: str) -> PipelinesReply needs { http.Client } fails { ApiError } {
+    web_post<PipeChooseBody, PipelinesReply>(cfg, "/api/bot-pipelines", PipeChooseBody { action: "choose".clone(), id: id.clone(), choice: choice.clone() })?
+}
+
+pub fn delete_pipeline_web(cfg: Config, id: str) -> PipelinesReply needs { http.Client } fails { ApiError } {
+    web_post<PipeDeleteBody, PipelinesReply>(cfg, "/api/bot-pipelines", PipeDeleteBody { action: "delete".clone(), id: id.clone() })?
+}
+
+// ---------------------------------------------------------------------------
+// Procedure salvate
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Workflow {
+    pub id: str = ""
+    pub name: str = ""
+    pub prompt: str = ""
+    pub schedule_enabled: bool = false
+    pub schedule_time: str = "07:00"
+    pub schedule_days: Vec<i64> = []
+    pub last_run: Option<str> = .None
+    pub last_status: Option<str> = .None
+    pub last_result: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct WorkflowsReply {
+    pub workflows: Vec<Workflow> = []
+}
+
+@derive(std.Json)
+pub struct WorkflowRunReply {
+    pub ok: bool = false
+    pub status: str = ""
+    pub id: str = ""
+}
+
+@derive(std.Json)
+struct WorkflowSaveBody {
+    action: str
+    id: Option<str>
+    name: str
+    prompt: str
+    schedule_enabled: bool
+    schedule_time: str
+    schedule_days: Vec<i64>
+}
+
+@derive(std.Json)
+struct WorkflowDeleteBody {
+    action: str
+    id: str
+}
+
+@derive(std.Json)
+struct WorkflowRunBody {
+    id: str
+}
+
+pub fn list_workflows_web(cfg: Config) -> WorkflowsReply needs { http.Client } fails { ApiError } {
+    web_get<WorkflowsReply>(cfg, "/api/workflows")?
+}
+
+pub fn save_workflow_web(cfg: Config, id: str, name: str, prompt: str, sched_enabled: bool, sched_time: str, sched_days: Vec<i64>) -> WorkflowsReply needs { http.Client } fails { ApiError } {
+    let wid: Option<str> = if id.is_empty() { Option<str>.None } else { Option<str>.Some(id.clone()) }
+    web_post<WorkflowSaveBody, WorkflowsReply>(cfg, "/api/workflows", WorkflowSaveBody { action: "save".clone(), id: wid, name: name.clone(), prompt: prompt.clone(), schedule_enabled: sched_enabled, schedule_time: sched_time.clone(), schedule_days: sched_days.clone() })?
+}
+
+pub fn delete_workflow_web(cfg: Config, id: str) -> WorkflowsReply needs { http.Client } fails { ApiError } {
+    web_post<WorkflowDeleteBody, WorkflowsReply>(cfg, "/api/workflows", WorkflowDeleteBody { action: "delete".clone(), id: id.clone() })?
+}
+
+pub fn run_workflow_web(cfg: Config, id: str) -> WorkflowRunReply needs { http.Client } fails { ApiError } {
+    web_post<WorkflowRunBody, WorkflowRunReply>(cfg, "/api/workflows/run", WorkflowRunBody { id: id.clone() })?
+}
+
+// ---------------------------------------------------------------------------
+// Memoria condivisa (ricordi tra tutte le chat)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SharedMemory {
+    pub id: str = ""
+    pub text: str = ""
+}
+
+@derive(std.Json)
+pub struct MemoriesReply {
+    pub ok: bool = false
+    pub already_saved: bool = false
+    pub memories: Vec<SharedMemory> = []
+}
+
+@derive(std.Json)
+struct SharedSaveBody {
+    action: str
+    text: str
+}
+
+@derive(std.Json)
+struct SharedUpdateBody {
+    action: str
+    id: str
+    text: str
+}
+
+@derive(std.Json)
+struct SharedDeleteBody {
+    action: str
+    id: str
+}
+
+pub fn list_shared_memory(cfg: Config) -> MemoriesReply needs { http.Client } fails { ApiError } {
+    web_get<MemoriesReply>(cfg, "/api/memories")?
+}
+
+pub fn add_shared_memory(cfg: Config, text: str) -> MemoriesReply needs { http.Client } fails { ApiError } {
+    web_post<SharedSaveBody, MemoriesReply>(cfg, "/api/memories", SharedSaveBody { action: "save".clone(), text: text.clone() })?
+}
+
+pub fn update_shared_memory(cfg: Config, id: str, text: str) -> MemoriesReply needs { http.Client } fails { ApiError } {
+    web_post<SharedUpdateBody, MemoriesReply>(cfg, "/api/memories", SharedUpdateBody { action: "update".clone(), id: id.clone(), text: text.clone() })?
+}
+
+pub fn delete_shared_memory(cfg: Config, id: str) -> MemoriesReply needs { http.Client } fails { ApiError } {
+    web_post<SharedDeleteBody, MemoriesReply>(cfg, "/api/memories", SharedDeleteBody { action: "delete".clone(), id: id.clone() })?
+}
+
+// ---------------------------------------------------------------------------
+// Provider, modello, uso (configurazione web)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct WebConfig {
+    pub provider: str = ""
+    pub model: str = ""
+    pub configured: bool = false
+    pub base_url: str = ""
+    pub suggested_model: str = ""
+    pub configured_providers: Vec<str> = []
+    pub workspace: str = ""
+    pub system_prompt: str = ""
+    pub terminal_enabled: bool = false
+    pub notifications_enabled: bool = false
+    pub briefing_enabled: bool = false
+    pub weather_enabled: bool = false
+    pub weather_city: str = ""
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ModelCatalog {
+    pub current: str = ""
+    pub models: Vec<str> = []
+    pub source: str = ""
+    pub suggested: str = ""
+    pub first_start: bool = false
+    pub tip: str = ""
+    pub forced: bool = false
+    pub forced_model: Option<str> = .None
+}
+
+@derive(std.Json)
+struct ModelChoiceBody {
+    model: str
+}
+
+pub fn get_web_config(cfg: Config) -> WebConfig needs { http.Client } fails { ApiError } {
+    web_get<WebConfig>(cfg, "/api/config")?
+}
+
+pub fn get_models(cfg: Config) -> ModelCatalog needs { http.Client } fails { ApiError } {
+    web_get<ModelCatalog>(cfg, "/api/models")?
+}
+
+pub fn set_model(cfg: Config, model: str) -> ModelCatalog needs { http.Client } fails { ApiError } {
+    web_post<ModelChoiceBody, ModelCatalog>(cfg, "/api/models", ModelChoiceBody { model: model.clone() })?
+}
+
+// ---------------------------------------------------------------------------
+// Chiavi API
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ApiKeyInfo {
+    pub id: str = ""
+    pub name: str = ""
+    pub hint: str = ""
+    pub created_at: str = ""
+}
+
+@derive(std.Json)
+pub struct ApiKeysStatus {
+    pub enabled: bool = false
+    pub keys: Vec<ApiKeyInfo> = []
+    pub ok: bool = false
+    pub key: str = ""
+    pub id: str = ""
+    pub name: str = ""
+    pub hint: str = ""
+}
+
+@derive(std.Json)
+struct ApiToggleBody {
+    action: str
+    enabled: bool
+}
+
+@derive(std.Json)
+struct ApiCreateBody {
+    action: str
+    name: str
+}
+
+@derive(std.Json)
+struct ApiRevokeBody {
+    action: str
+    id: str
+}
+
+pub fn get_api_keys(cfg: Config) -> ApiKeysStatus needs { http.Client } fails { ApiError } {
+    web_get<ApiKeysStatus>(cfg, "/api/api-keys")?
+}
+
+pub fn set_api_enabled(cfg: Config, enabled: bool) -> ApiKeysStatus needs { http.Client } fails { ApiError } {
+    web_post<ApiToggleBody, ApiKeysStatus>(cfg, "/api/api-keys", ApiToggleBody { action: "set_enabled".clone(), enabled })?
+}
+
+pub fn create_api_key(cfg: Config, name: str) -> ApiKeysStatus needs { http.Client } fails { ApiError } {
+    web_post<ApiCreateBody, ApiKeysStatus>(cfg, "/api/api-keys", ApiCreateBody { action: "create".clone(), name: name.clone() })?
+}
+
+pub fn revoke_api_key(cfg: Config, id: str) -> ApiKeysStatus needs { http.Client } fails { ApiError } {
+    web_post<ApiRevokeBody, ApiKeysStatus>(cfg, "/api/api-keys", ApiRevokeBody { action: "revoke".clone(), id: id.clone() })?
+}
+
+// ---------------------------------------------------------------------------
+// Telegram e Google Calendar
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct TelegramStatus {
+    pub configured: bool = false
+    pub bot_username: str = ""
+    pub authorized_chats: i64 = 0
+    pub reminder_enabled: bool = true
+    pub reminder_time: str = "07:00"
+    pub ok: bool = false
+    pub code: str = ""
+    pub expires_in: i64 = 0
+}
+
+@derive(std.Json)
+struct TelegramConnectBody {
+    action: str
+    token: str
+}
+
+@derive(std.Json)
+struct TelegramActionBody {
+    action: str
+}
+
+@derive(std.Json)
+struct TelegramReminderBody {
+    action: str
+    enabled: bool
+    time: str
+}
+
+pub fn get_telegram(cfg: Config) -> TelegramStatus needs { http.Client } fails { ApiError } {
+    web_get<TelegramStatus>(cfg, "/api/telegram")?
+}
+
+pub fn telegram_connect(cfg: Config, token: str) -> TelegramStatus needs { http.Client } fails { ApiError } {
+    web_post<TelegramConnectBody, TelegramStatus>(cfg, "/api/telegram", TelegramConnectBody { action: "connect".clone(), token: token.clone() })?
+}
+
+pub fn telegram_pair(cfg: Config) -> TelegramStatus needs { http.Client } fails { ApiError } {
+    web_post<TelegramActionBody, TelegramStatus>(cfg, "/api/telegram", TelegramActionBody { action: "pair_code".clone() })?
+}
+
+pub fn telegram_disconnect(cfg: Config) -> TelegramStatus needs { http.Client } fails { ApiError } {
+    web_post<TelegramActionBody, TelegramStatus>(cfg, "/api/telegram", TelegramActionBody { action: "disconnect".clone() })?
+}
+
+pub fn telegram_reminder(cfg: Config, enabled: bool, time: str) -> TelegramStatus needs { http.Client } fails { ApiError } {
+    web_post<TelegramReminderBody, TelegramStatus>(cfg, "/api/telegram", TelegramReminderBody { action: "reminder".clone(), enabled, time: time.clone() })?
+}
+
+@derive(std.Json)
+pub struct GoogleStatus {
+    pub configured: bool = false
+    pub connected: bool = false
+    pub client_id: str = ""
+    pub calendar_id: str = ""
+    pub account: str = ""
+    pub redirect_uri: str = ""
+    pub scope: str = ""
+}
+
+@derive(std.Json)
+struct GoogleSaveBody {
+    action: str
+    client_id: str
+    client_secret: str
+    calendar_id: str
+}
+
+pub fn get_google_calendar(cfg: Config) -> GoogleStatus needs { http.Client } fails { ApiError } {
+    web_get<GoogleStatus>(cfg, "/api/google-calendar")?
+}
+
+pub fn save_google_calendar(cfg: Config, client_id: str, client_secret: str, calendar_id: str) -> GoogleStatus needs { http.Client } fails { ApiError } {
+    web_post<GoogleSaveBody, GoogleStatus>(cfg, "/api/google-calendar", GoogleSaveBody { action: "save".clone(), client_id: client_id.clone(), client_secret: client_secret.clone(), calendar_id: calendar_id.clone() })?
+}
+
+pub fn disconnect_google_calendar(cfg: Config) -> GoogleStatus needs { http.Client } fails { ApiError } {
+    web_post<TelegramActionBody, GoogleStatus>(cfg, "/api/google-calendar", TelegramActionBody { action: "disconnect".clone() })?
+}
+
+// ---------------------------------------------------------------------------
+// Promemoria rapido
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+struct ReminderBody {
+    text: str
+}
+
+@derive(std.Json)
+pub struct ReminderItem {
+    pub title: str = ""
+}
+
+@derive(std.Json)
+pub struct ReminderReply {
+    pub ok: bool = false
+    pub label: str = ""
+    pub item: Option<ReminderItem> = .None
+}
+
+pub fn send_reminder(cfg: Config, text: str) -> ReminderReply needs { http.Client } fails { ApiError } {
+    web_post<ReminderBody, ReminderReply>(cfg, "/api/reminders", ReminderBody { text: text.clone() })?
+}
+
+// ---------------------------------------------------------------------------
+// MCP e plugin
+// ---------------------------------------------------------------------------
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct McpServerInfo {
+    pub name: str = ""
+    pub command: str = ""
+    pub args: Vec<str> = []
+    pub enabled: bool = true
+    pub env_keys: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct McpList {
+    pub servers: Vec<McpServerInfo> = []
+}
+
+@derive(std.Json)
+pub struct McpTest {
+    pub ok: bool = false
+    pub tools: Vec<str> = []
+    pub error: str = ""
+}
+
+@derive(std.Json)
+struct McpAddBody {
+    action: str
+    name: str
+    command: str
+    args: Vec<str>
+    enabled: bool
+}
+
+@derive(std.Json)
+struct McpNameBody {
+    action: str
+    name: str
+}
+
+pub fn get_mcp(cfg: Config) -> McpList needs { http.Client } fails { ApiError } {
+    web_get<McpList>(cfg, "/api/mcp")?
+}
+
+pub fn add_mcp(cfg: Config, name: str, command: str, args: Vec<str>) -> McpList needs { http.Client } fails { ApiError } {
+    web_post<McpAddBody, McpList>(cfg, "/api/mcp", McpAddBody { action: "add".clone(), name: name.clone(), command: command.clone(), args: args.clone(), enabled: true })?
+}
+
+pub fn remove_mcp(cfg: Config, name: str) -> McpList needs { http.Client } fails { ApiError } {
+    web_post<McpNameBody, McpList>(cfg, "/api/mcp", McpNameBody { action: "remove".clone(), name: name.clone() })?
+}
+
+pub fn test_mcp(cfg: Config, name: str) -> McpTest needs { http.Client } fails { ApiError } {
+    web_post<McpNameBody, McpTest>(cfg, "/api/mcp", McpNameBody { action: "test".clone(), name: name.clone() })?
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PluginInfo {
+    pub name: str = ""
+    pub version: str = ""
+}
+
+@derive(std.Json)
+pub struct PluginsSnapshot {
+    pub installed: Vec<PluginInfo> = []
+    pub update_count: i64 = 0
+    pub error: str = ""
+}
+
+pub fn get_plugins(cfg: Config) -> PluginsSnapshot needs { http.Client } fails { ApiError } {
+    web_get<PluginsSnapshot>(cfg, "/api/plugins")?
+}
+
+// ---------------------------------------------------------------------------
+// Macchina
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct SystemStatus {
+    pub operating_system: str = ""
+    pub python_version: str = ""
+    pub processor_count: i64 = 0
+    pub memory_total: Option<i64> = .None
+    pub memory_available: Option<i64> = .None
+    pub memory_used_percent: Option<f64> = .None
+    pub disk_total: i64 = 0
+    pub disk_free: i64 = 0
+    pub uptime_seconds: Option<i64> = .None
+    pub cpu_temperature_c: Option<f64> = .None
+}
+
+@derive(std.Json)
+struct MachineBody {
+    action: str
+}
+
+@derive(std.Json)
+pub struct MachineReply {
+    pub ok: bool = false
+    pub action: str = ""
+    pub message: str = ""
+    pub output: str = ""
+}
+
+pub fn get_system(cfg: Config) -> SystemStatus needs { http.Client } fails { ApiError } {
+    web_get<SystemStatus>(cfg, "/api/system")?
+}
+
+pub fn machine_action(cfg: Config, action: str) -> MachineReply needs { http.Client } fails { ApiError } {
+    web_post<MachineBody, MachineReply>(cfg, "/api/machine", MachineBody { action: action.clone() })?
+}

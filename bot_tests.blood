@@ -1,0 +1,396 @@
+namespace nokkdesk
+
+priv const BT_BOT_B1: str = r##"{"id":"b1","name":"Ricercatore","emoji":"🔎","role":"Cerchi notizie.","tools":{"terminal":false,"app_tools":true},"schedule":{"enabled":true,"time":"07:30","days":[0,2],"prompt":"Cerca novità","last_run":"2026-12-28"},"memory":["Franz studia"],"notify_webhook":"https://hooks.example/x","runs":[{"at":"2026-12-28T07:30:00","status":"ok","text":"Tutto bene."}],"owner":"Franz","created_at":"2026-12-01T10:00:00","updated_at":"2026-12-28T07:30:00"}"##
+
+priv const BT_BOT_NEW: str = r##"{"id":"b2","name":"Nuovo","emoji":"","role":"Fai cose.","tools":{"terminal":false,"app_tools":true},"schedule":{"enabled":true,"time":"07:30","days":[1],"prompt":"Controlla"},"memory":["Fatto"],"notify_webhook":"https://hooks.example/x","runs":[],"owner":"Franz"}"##
+
+priv const BT_TEMPLATE: str = r##"{"name":"Studio","emoji":"📚","role":"Spieghi passo per passo.","tools":{"terminal":false,"app_tools":true},"schedule_prompt":"Controlla le attività."}"##
+
+priv const BT_PIPE: str = r##"{"id":"p1","owner":"Franz","topic":"Promemoria","bots":{"idea":"b1","build":"b2","review":"b3"},"names":{"idea":"Idee","build":"Dev","review":"Revisore"},"allow_terminal":false,"status":"choosing","choice":"","stages":{"ideas":"1. Idea uno\n2. Idea due","build":"","review":""},"report":"","error":"","created_at":"2026-12-28T10:00:00","updated_at":"2026-12-28T10:01:00"}"##
+
+priv const BT_PIPE2: str = r##"{"id":"p2","topic":"Nuova funzione","bots":{"idea":"b2","build":"b3","review":"b1"},"names":{"idea":"Dev","build":"Revisore","review":"Ricercatore"},"allow_terminal":true,"status":"ideas_running","stages":{"ideas":"","build":"","review":""},"report":"","error":""}"##
+
+priv fn bt_bot(id: str, name: str) -> Bot {
+    Bot { id: id.clone(), name: name.clone(), role: "Ruolo".clone(), tools: BotTools {}, schedule: BotSchedule {}, memory: Vec.new<str>(), runs: Vec.new<BotRun>() }
+}
+
+priv fn bt_config() -> Config {
+    Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "Franz", theme: "blood", web_user: "nokk", web_password: "password" }
+}
+
+priv fn bt_body_of(r: http.ClientRequest) -> str {
+    match r.body {
+        http.ClientBody.Json { data } => data.clone()
+        http.ClientBody.Empty => ""
+        _ => ""
+    }
+}
+
+priv fn bt_post_body(url: str) -> str needs { http.ClientStubCtrl } {
+    let seen = http.ClientStubCtrl.requests()
+    let out: str = ""
+    for r in seen {
+        if r.method == http.Method.Post && r.url == url { out = bt_body_of(r.clone()) }
+    }
+    out
+}
+
+priv fn bt_last_post(url: str) -> http.ClientRequest needs { http.ClientStubCtrl } {
+    let seen = http.ClientStubCtrl.requests()
+    let out = http.ClientRequest.get("")
+    for r in seen {
+        if r.method == http.Method.Post && r.url == url { out = r.clone() }
+    }
+    out
+}
+
+priv fn bt_payload(bots_json: str) -> str {
+    "{\"bots\":$bots_json,\"templates\":[$BT_TEMPLATE]}"
+}
+
+test "base64 encode for HTTP Basic auth" {
+    assert base64_encode("nokk:password") == "bm9razpwYXNzd29yZA=="
+    assert base64_encode("") == ""
+}
+
+test "bot screen: load, template editor, save with Basic auth, use in chat, export/import, run, delete, web login error" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = new_state(bt_config())
+        http.ClientStubCtrl.on_get("/api/bots", 200, bt_payload("[$BT_BOT_B1]"))
+        handle(mut s, Msg.ShowBot, mut ui.Cmds.new<Msg>())
+        assert s.screen is .Bot
+        assert !s.status_error
+        assert s.bots.len() == 1u64
+        assert s.bot_templates.len() == 1u64
+        let b1 = s.bots[0u64]
+        assert b1.name == "Ricercatore"
+        assert b1.emoji == "🔎"
+        assert b1.role == "Cerchi notizie."
+        assert !b1.tools.terminal && b1.tools.app_tools
+        assert b1.schedule.enabled
+        assert b1.schedule.time == "07:30"
+        assert b1.schedule.days.len() == 2u64
+        assert b1.schedule.days[0u64] == 0i64
+        assert b1.schedule.days[1u64] == 2i64
+        assert b1.memory.len() == 1u64
+        assert b1.runs.len() == 1u64
+        assert b1.runs[0u64].status == "ok"
+        assert bot_schedule_label(b1).contains("Lun")
+        assert bot_schedule_label(b1).contains("07:30")
+
+        // Editor da modello: precompila nome, ruolo, strumenti, prompt.
+        handle(mut s, Msg.BotTemplate(0), mut ui.Cmds.new<Msg>())
+        assert s.bot_edit_open
+        assert s.bot_edit_id == ""
+        assert s.bot_name == "Studio"
+        assert s.bot_role == "Spieghi passo per passo."
+        assert s.bot_app_tools
+        assert s.bot_sched_prompt == "Controlla le attività."
+
+        // Validazione: nome obbligatorio.
+        handle(mut s, Msg.BotName(""), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotSave, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("nome")
+        assert bt_post_body("http://127.0.0.1:8765/api/bots") == ""
+
+        // Compila e salva.
+        let before = http.ClientStubCtrl.requests().len()
+        handle(mut s, Msg.BotName("Nuovo"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotRole("Fai cose."), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotSchedToggle, mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotSchedTime("25:00"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotSchedPrompt("Controlla"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotDay(1), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotMemoryInput("Fatto"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotMemoryAdd, mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotWebhook("https://hooks.example/x"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotSave, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("HH:MM")
+        assert s.bot_name == "Nuovo"
+
+        handle(mut s, Msg.BotSchedTime("07:30"), mut ui.Cmds.new<Msg>())
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/bots", 200, "{\"ok\":true,\"bots\":[$BT_BOT_B1,$BT_BOT_NEW],\"templates\":[$BT_TEMPLATE]}")
+        handle(mut s, Msg.BotSave, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("salvato")
+        assert !s.bot_edit_open
+        assert s.bots.len() == 2u64
+        assert http.ClientStubCtrl.requests().len() > before
+        let save_req = bt_last_post("http://127.0.0.1:8765/api/bots")
+        let save_body = bt_body_of(save_req.clone())
+        assert save_body.contains("\"action\":\"save\"")
+        assert save_body.contains("\"name\":\"Nuovo\"")
+        assert save_body.contains("\"terminal\":false")
+        assert save_body.contains("\"app_tools\":true")
+        assert save_body.contains("\"enabled\":true")
+        assert save_body.contains("\"time\":\"07:30\"")
+        assert save_body.contains("\"days\":[1]")
+        assert save_body.contains("\"memory\":[\"Fatto\"]")
+        assert save_body.contains("\"notify_webhook\":\"https://hooks.example/x\"")
+        assert save_req.headers.get("Authorization") == .Some("Basic bm9razpwYXNzd29yZA==")
+
+        // Usa in chat: il bot diventa attivo e la richiesta porta bot_id.
+        handle(mut s, Msg.BotUse("b1"), mut ui.Cmds.new<Msg>())
+        assert s.screen is .Chat
+        assert s.active_bot_id == "b1"
+        assert s.status.contains("attivo")
+        http.ClientStubCtrl.on_post("/api/v1/chat", 202, "{\"job_id\":\"j1\"}")
+        handle(mut s, Msg.ChatInput("Ciao"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ChatSend, mut ui.Cmds.new<Msg>())
+        assert s.chat_job_id == "j1"
+        let chat_body = bt_post_body("http://127.0.0.1:8765/api/v1/chat")
+        assert chat_body.contains("\"bot_id\":\"b1\"")
+        handle(mut s, Msg.BotUse(""), mut ui.Cmds.new<Msg>())
+        assert s.active_bot_id == ""
+
+        // Export e import JSON: l'import apre l'editor con i dati e senza id (crea un nuovo bot).
+        handle(mut s, Msg.ShowBot, mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotExport("b1"), mut ui.Cmds.new<Msg>())
+        assert s.bot_export.contains("\"name\":\"Ricercatore\"")
+        assert s.bot_export.contains("\"memory\":[\"Franz studia\"]")
+        handle(mut s, Msg.BotImportInput(s.bot_export.clone()), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotImport, mut ui.Cmds.new<Msg>())
+        assert s.bot_edit_open
+        assert s.bot_edit_id == ""
+        assert s.bot_name == "Ricercatore"
+        assert s.bot_memory.len() == 1u64
+        assert s.bot_sched_enabled
+        assert s.bot_sched_days.len() == 2u64
+        handle(mut s, Msg.BotEditCancel, mut ui.Cmds.new<Msg>())
+        assert !s.bot_edit_open
+
+        // JSON non valido: errore chiaro.
+        handle(mut s, Msg.BotImportInput("non json"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.BotImport, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("JSON")
+
+        // Avvia ora.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/bots", 200, "{\"ok\":true,\"bots\":[$BT_BOT_B1,$BT_BOT_NEW],\"templates\":[$BT_TEMPLATE]}")
+        handle(mut s, Msg.BotRun("b1"), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("avviata")
+        assert bt_body_of(bt_last_post("http://127.0.0.1:8765/api/bots")) == "{\"action\":\"run\",\"id\":\"b1\"}"
+
+        // Elimina con conferma.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/bots", 200, "{\"ok\":true,\"bots\":[$BT_BOT_B1],\"templates\":[$BT_TEMPLATE]}")
+        handle(mut s, Msg.Confirm("bot:b2"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.confirm == ""
+        assert s.bots.len() == 1u64
+        assert s.status.contains("eliminato")
+
+        // Accesso web richiesto: messaggio in italiano che rimanda alle Impostazioni.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/bots", 401, "{\"error\":\"Accesso richiesto: esegui il login.\"}")
+        handle(mut s, Msg.BotPoll, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("accesso web")
+    }
+}
+
+test "pipelines: load, choose bots, create, choose idea, delete" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = new_state(bt_config())
+        s.bots.push(bt_bot("b1", "Idee"))
+        s.bots.push(bt_bot("b2", "Dev"))
+        s.bots.push(bt_bot("b3", "Revisore"))
+        let bots_json = "[$BT_BOT_B1,$BT_BOT_NEW,{\"id\":\"b3\",\"name\":\"Revisore\",\"role\":\"r\",\"tools\":{\"terminal\":false,\"app_tools\":true},\"schedule\":{\"enabled\":false,\"time\":\"07:00\",\"days\":[],\"prompt\":\"\"},\"memory\":[]}]"
+        http.ClientStubCtrl.on_get("/api/bots", 200, bt_payload(bots_json))
+        http.ClientStubCtrl.on_get("/api/bot-pipelines", 200, "{\"pipelines\":[$BT_PIPE],\"stage_labels\":{\"ideas\":\"Idee\"}}")
+        handle(mut s, Msg.ShowPipelines, mut ui.Cmds.new<Msg>())
+        assert s.screen is .Bot
+        assert s.bot_pipeline
+        assert !s.status_error
+        assert s.pipelines.len() == 1u64
+        assert s.pipelines[0u64].status == "choosing"
+        assert s.pipelines[0u64].stages.ideas.contains("Idea uno")
+        assert s.pipe_idea == "b1"
+        assert s.pipe_build == "b2"
+        assert s.pipe_review == "b3"
+        assert pipe_status_label("choosing") == "In attesa della scelta"
+        assert pipe_status_label("done") == "Completata"
+        assert pipe_running("build_running")
+        assert !pipe_running("done")
+
+        // Validazione: argomento obbligatorio.
+        handle(mut s, Msg.PipeCreate, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("lavorare")
+        handle(mut s, Msg.PipeTopic("Nuova funzione"), mut ui.Cmds.new<Msg>())
+        // Cicla i bot: idea -> b2, sviluppo -> b3, revisione -> b1.
+        handle(mut s, Msg.PipeCycle(0), mut ui.Cmds.new<Msg>())
+        assert s.pipe_idea == "b2"
+        handle(mut s, Msg.PipeCycle(1), mut ui.Cmds.new<Msg>())
+        assert s.pipe_build == "b3"
+        handle(mut s, Msg.PipeCycle(2), mut ui.Cmds.new<Msg>())
+        assert s.pipe_review == "b1"
+        handle(mut s, Msg.PipeToggleTerminal, mut ui.Cmds.new<Msg>())
+        assert s.pipe_terminal
+
+        // Creazione.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/bot-pipelines", 200, "{\"ok\":true,\"pipelines\":[${BT_PIPE},${BT_PIPE2}]}")
+        handle(mut s, Msg.PipeCreate, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("avviata")
+        assert s.pipe_topic == ""
+        assert s.pipelines.len() == 2u64
+        let create_body = bt_post_body("http://127.0.0.1:8765/api/bot-pipelines")
+        assert create_body.contains("\"action\":\"create\"")
+        assert create_body.contains("\"topic\":\"Nuova funzione\"")
+        assert create_body.contains("\"idea_bot\":\"b2\"")
+        assert create_body.contains("\"build_bot\":\"b3\"")
+        assert create_body.contains("\"review_bot\":\"b1\"")
+        assert create_body.contains("\"allow_terminal\":true")
+
+        // Scelta dell'idea.
+        handle(mut s, Msg.PipeChoiceInput { id: "p1".clone(), text: "2".clone() }, mut ui.Cmds.new<Msg>())
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/bot-pipelines", 200, "{\"ok\":true,\"pipelines\":[$BT_PIPE]}")
+        handle(mut s, Msg.PipeChoose("p1"), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("Scelta registrata")
+        let choose_body = bt_post_body("http://127.0.0.1:8765/api/bot-pipelines")
+        assert choose_body.contains("\"action\":\"choose\"")
+        assert choose_body.contains("\"id\":\"p1\"")
+        assert choose_body.contains("\"choice\":\"2\"")
+
+        // Rifiuto se la scelta è vuota (nessuna chiamata).
+        handle(mut s, Msg.PipeChoiceInput { id: "p1".clone(), text: "   ".clone() }, mut ui.Cmds.new<Msg>())
+        let before = http.ClientStubCtrl.requests().len()
+        handle(mut s, Msg.PipeChoose("p1"), mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("idea")
+        assert http.ClientStubCtrl.requests().len() == before
+
+        // Ferma ed elimina con conferma.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/bot-pipelines", 200, "{\"ok\":true,\"pipelines\":[]}")
+        handle(mut s, Msg.Confirm("pipe:p1"), mut ui.Cmds.new<Msg>())
+        assert s.confirm == "pipe:p1"
+        handle(mut s, Msg.ConfirmYes, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.confirm == ""
+        assert s.pipelines.is_empty()
+        assert s.status.contains("eliminata")
+        assert bt_body_of(bt_last_post("http://127.0.0.1:8765/api/bot-pipelines")) == "{\"action\":\"delete\",\"id\":\"p1\"}"
+    }
+}
+
+test "bot and pipeline screens render their controls" {
+    let s = new_state(bt_config())
+    s.screen = Screen.Bot
+    let b = Bot {
+        id: "b1".clone(),
+        name: "Ricercatore".clone(),
+        emoji: "🔎".clone(),
+        role: "Cerchi notizie.".clone(),
+        tools: BotTools { terminal: true, app_tools: true },
+        schedule: BotSchedule { enabled: true, time: "07:30".clone(), days: [0i64, 2i64], prompt: "Cerca".clone(), last_run: .None },
+        memory: ["Franz studia".clone()],
+        notify_webhook: "",
+        runs: [BotRun { at: "2026-12-28T07:30:00".clone(), status: "ok".clone(), text: "Tutto bene.".clone() }],
+        owner: "Franz".clone(),
+        created_at: "",
+        updated_at: "",
+    }
+    s.bots.push(b.clone())
+    s.bots.push(Bot { id: "b2".clone(), name: "Dev".clone(), role: "Sviluppa.".clone(), tools: BotTools {}, schedule: BotSchedule {}, memory: Vec.new<str>(), runs: Vec.new<BotRun>() })
+    s.bots.push(Bot { id: "b3".clone(), name: "Revisore".clone(), role: "Controlla.".clone(), tools: BotTools {}, schedule: BotSchedule {}, memory: Vec.new<str>(), runs: Vec.new<BotRun>() })
+    s.bot_templates.push(BotTemplate { name: "Studio".clone(), emoji: "📚".clone(), role: "Spieghi.".clone(), tools: BotTools {}, schedule_prompt: "Controlla.".clone() })
+    s.active_bot_id = "b1".clone()
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let nav = ui.key("root").child("main").child("workspace").child("nav")
+    let .Some(nav_bot) = scene.rect_of(nav.child("nav-bot")) else { assert false; return }
+    let .Some(nav_more) = scene.rect_of(nav.child("nav-more")) else { assert false; return }
+    assert nav_bot.w > 100.0 && nav_more.w > 100.0
+    let content = ui.key("root").child("main").child("workspace").child("content").child("bot-root")
+    let .Some(sub_bots) = scene.rect_of(content.child("bot-subnav").child("sub-bots")) else { assert false; return }
+    let .Some(sub_pipes) = scene.rect_of(content.child("bot-subnav").child("sub-pipelines")) else { assert false; return }
+    assert sub_bots.w > 20.0 && sub_pipes.w > 30.0
+    let list = content.child("bot-scroll").child("bot-list")
+    let .Some(card) = scene.rect_of(list.child("bot-card-b1")) else { assert false; return }
+    assert card.w > 200.0
+    let card1 = list.child("bot-card-b1")
+    let .Some(use) = scene.rect_of(card1.child("bot-card-actions").child("use")) else { assert false; return }
+    let .Some(edit) = scene.rect_of(card1.child("bot-card-actions").child("edit")) else { assert false; return }
+    let .Some(run) = scene.rect_of(card1.child("bot-card-actions").child("run")) else { assert false; return }
+    let .Some(dup) = scene.rect_of(card1.child("bot-card-actions").child("dup")) else { assert false; return }
+    let .Some(exp) = scene.rect_of(card1.child("bot-card-actions").child("export")) else { assert false; return }
+    assert use.w > 20.0 && edit.h > 10.0 && run.w > 20.0 && dup.w > 20.0 && exp.w > 20.0
+    let .Some(run_row) = scene.rect_of(list.child("bot-toolbar").child("bot-run-0")) else { assert false; return }
+    assert run_row.w > 100.0
+    let .Some(tpl0) = scene.rect_of(list.child("bot-toolbar").child("bot-templates").child("tpl-0")) else { assert false; return }
+    assert tpl0.w > 20.0
+    let .Some(new_btn) = scene.rect_of(list.child("bot-toolbar").child("bot-search-row").child("bot-new")) else { assert false; return }
+    let .Some(search) = scene.rect_of(list.child("bot-toolbar").child("bot-search-row").child("bot-search")) else { assert false; return }
+    assert new_btn.w > 30.0 && search.w > 100.0
+
+    // Editor.
+    let s2 = new_state(bt_config())
+    s2.screen = Screen.Bot
+    s2.bot_edit_open = true
+    s2.bot_sched_days.push(0i64)
+    let scene2 = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene2.prefer(.Instant)
+    let shell2 = ui.Window.headless(.Dark)
+    let _ = scene2.step_with(s2, mut shell2, ui.OutlineText {}, draw)
+    let ed = ui.key("root").child("main").child("workspace").child("content").child("bot-root").child("bot-editor-scroll").child("bot-editor")
+    let .Some(name) = scene2.rect_of(ed.child("bot-name")) else { assert false; return }
+    let .Some(role) = scene2.rect_of(ed.child("bot-role")) else { assert false; return }
+    let .Some(save) = scene2.rect_of(ed.child("bot-editor-actions").child("bot-save")) else { assert false; return }
+    let .Some(day0) = scene2.rect_of(ed.child("bot-days").child("bot-day-0")) else { assert false; return }
+    assert name.w > 100.0 && role.w > 100.0 && save.w > 30.0 && day0.w > 10.0
+
+    // Pipeline.
+    let s3 = new_state(bt_config())
+    s3.screen = Screen.Bot
+    s3.bot_pipeline = true
+    s3.bots.push(b.clone())
+    s3.bots.push(Bot { id: "b2".clone(), name: "Dev".clone(), role: "r".clone(), tools: BotTools {}, schedule: BotSchedule {}, memory: Vec.new<str>(), runs: Vec.new<BotRun>() })
+    s3.bots.push(Bot { id: "b3".clone(), name: "Revisore".clone(), role: "r".clone(), tools: BotTools {}, schedule: BotSchedule {}, memory: Vec.new<str>(), runs: Vec.new<BotRun>() })
+    s3.pipe_idea = "b1".clone()
+    s3.pipe_build = "b2".clone()
+    s3.pipe_review = "b3".clone()
+    let p = Pipeline {
+        id: "p1".clone(),
+        topic: "Promemoria".clone(),
+        names: PipeNames { idea: "Idee".clone(), build: "Dev".clone(), review: "Revisore".clone() },
+        bots: PipeBots { idea: "b1".clone(), build: "b2".clone(), review: "b3".clone() },
+        status: "choosing".clone(),
+        stages: PipeStages { ideas: "1. Idea uno\n2. Idea due".clone(), build: "".clone(), review: "".clone() },
+        report: "".clone(),
+        error: "".clone(),
+        allow_terminal: false,
+        choice: "",
+        owner: "",
+        created_at: "",
+        updated_at: "2026-12-28T10:01:00".clone(),
+    }
+    s3.pipelines.push(p)
+    let scene3 = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene3.prefer(.Instant)
+    let shell3 = ui.Window.headless(.Dark)
+    let _ = scene3.step_with(s3, mut shell3, ui.OutlineText {}, draw)
+    let pb = ui.key("root").child("main").child("workspace").child("content").child("bot-root").child("pipe-scroll").child("pipe-body")
+    let .Some(start) = scene3.rect_of(pb.child("pipe-create").child("pipe-opts").child("pipe-create-btn")) else { assert false; return }
+    assert start.w > 30.0
+    let cardp = pb.child("pipe-card-p1")
+    let .Some(topic) = scene3.rect_of(cardp.child("pipe-head").child("pipe-topic")) else { assert false; return }
+    assert topic.w > 50.0
+    let .Some(choice_input) = scene3.rect_of(cardp.child("pipe-choose-row").child("pipe-choice-input")) else { assert false; return }
+    let .Some(choose_btn) = scene3.rect_of(cardp.child("pipe-choose-row").child("pipe-choose-btn")) else { assert false; return }
+    assert choice_input.w > 100.0 && choose_btn.w > 30.0
+    let .Some(del) = scene3.rect_of(cardp.child("pipe-actions").child("pipe-del")) else { assert false; return }
+    assert del.w > 30.0
+}

@@ -1,0 +1,973 @@
+/// Schermata Bot: elenco e ricerca dei bot, editor (ruolo, strumenti, avvio automatico,
+/// memoria, webhook), avvio immediato, uso in chat, import/export JSON e pipeline tra bot.
+namespace nokkdesk
+
+// ---------------------------------------------------------------------------
+// Testo di supporto
+// ---------------------------------------------------------------------------
+
+fn ci_contains(hay: str, needle: str) -> bool {
+    let nd = needle.trim()
+    if nd.is_empty() { return true }
+    let hb: [u8] = hay
+    let nb: [u8] = nd
+    if nb.len() > hb.len() { return false }
+    let i: u64 = 0u64
+    while i + nb.len() <= hb.len() {
+        let ok = true
+        let j: u64 = 0u64
+        while j < nb.len() {
+            let a = hb[i + j]
+            let b = nb[j]
+            let la = if a >= 65u8 && a <= 90u8 { a + 32u8 } else { a }
+            let lb = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if la != lb { ok = false; break }
+            j += 1u64
+        }
+        if ok { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn bot_title(b: Bot) -> str {
+    let e = b.emoji.trim()
+    if e.is_empty() { b.name.clone() } else { "$e ${b.name}" }
+}
+
+fn bot_run_days(days: Vec<i64>) -> str {
+    if days.is_empty() { return "Tutti i giorni".clone() }
+    let out: str = ""
+    for i in 0..7u64 {
+            let found = false
+            for d in days {
+                if d == i.to_i64() { found = true }
+            }
+            if found {
+                if !out.is_empty() { out.push(" ") }
+                out.push(match i {
+                    0u64 => "Lun".clone()
+                    1u64 => "Mar".clone()
+                    2u64 => "Mer".clone()
+                    3u64 => "Gio".clone()
+                    4u64 => "Ven".clone()
+                    5u64 => "Sab".clone()
+                    _ => "Dom".clone()
+                })
+            }
+        }
+    out
+}
+
+fn bot_schedule_label(b: Bot) -> str {
+    if !b.schedule.enabled { return "Nessun avvio automatico".clone() }
+    let days = bot_run_days(b.schedule.days)
+    "$days alle ${b.schedule.time}"
+}
+
+fn bot_has_day(days: Vec<i64>, day: i64) -> bool {
+    for d in days {
+        if d == day { return true }
+    }
+    false
+}
+
+fn pipe_status_label(status: str) -> str {
+    match status {
+        "ideas_running" => "Idee in corso"
+        "choosing" => "In attesa della scelta"
+        "build_running" => "Sviluppo in corso"
+        "review_running" => "Revisione in corso"
+        "done" => "Completata"
+        "error" => "Errore"
+        _ => status.clone()
+    }
+}
+
+fn pipe_running(status: str) -> bool {
+    status == "ideas_running" || status == "build_running" || status == "review_running"
+}
+
+fn any_pipe_running(pipelines: Vec<Pipeline>) -> bool {
+    for p in pipelines {
+        if pipe_running(p.status) { return true }
+    }
+    false
+}
+
+fn find_bot(s: AppState, id: str) -> Option<Bot> {
+    for b in s.bots {
+        if b.id == id { return .Some(b.clone()) }
+    }
+    .None
+}
+
+fn bot_in_list(s: AppState, id: str) -> bool {
+    for b in s.bots {
+        if b.id == id { return true }
+    }
+    false
+}
+
+fn bots_matching(s: AppState) -> Vec<Bot> {
+    let out: Vec<Bot> = Vec.new<Bot>()
+    for b in s.bots {
+        let hay = "${b.name} ${b.emoji} ${b.role} ${bot_schedule_label(b)}"
+        if ci_contains(hay, s.bot_search) { out.push(b.clone()) }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Disegno: schermata Bot
+// ---------------------------------------------------------------------------
+
+fn bot_screen(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    v.col("bot-root", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+        v.row("bot-subnav", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            v.button_box("sub-bots", "Bot", .Hug, .Hug, st_nav(mut v, p, !s.bot_pipeline), Msg.ShowBot)
+            v.button_box("sub-pipelines", "Pipeline", .Hug, .Hug, st_nav(mut v, p, s.bot_pipeline), Msg.ShowPipelines)
+            v.space()
+            let cnt_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+            if s.active_bot_id.is_empty() {
+                v.text("bot-active-chip", "Chat normale", cnt_st)
+            } else {
+                let name = match find_bot(s, s.active_bot_id) {
+                    .Some(b) => bot_title(b)
+                    .None => "Bot".clone()
+                }
+                v.text("bot-active-chip", "In chat: $name", cnt_st)
+            }
+        })
+        if s.bot_pipeline {
+            pipelines_view(s, p, mut v)
+        } else if s.bot_edit_open {
+            bot_editor_view(s, p, mut v)
+        } else {
+            bots_list_view(s, p, mut v)
+        }
+    })
+}
+
+fn bots_list_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let visible = bots_matching(s)
+    v.scroll("bot-scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.col("bot-list", ui.Box { w: .Fill, gap: 8.0 }, |mut v| {
+            let panel_st = st_panel(mut v, p)
+            v.col("bot-toolbar", ui.Box { style: panel_st, w: .Fill, gap: 8.0 }, |mut v| {
+                v.row("bot-search-row", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                    let f_st = st_field(mut v, p)
+                    v.field("bot-search", "Cerca per nome o compito", s.bot_search, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: f_st }, |move t| Msg.BotSearch(move t))
+                    let cnt_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                    v.text("bot-count", "${s.bots.len()} bot", cnt_st)
+                    v.button_box("bot-new", "+ Nuovo bot", .Hug, .Fixed { pt: 32.0 }, st_primary(mut v, p), Msg.BotNew)
+                })
+                let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                v.text_box("bot-help", "Un bot ha un compito stabile, una memoria propria e può controllare le cose da solo a un orario fisso. Scegli «Usa in chat» per far rispondere quel bot nella conversazione.", .Fill, .Hug, hint_st)
+
+                // Attività del bot attivo
+                if !s.active_bot_id.is_empty() {
+                    match find_bot(s, s.active_bot_id) {
+                        .Some(active) => {
+                            let lbl_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.text2)
+                            v.text("bot-active-lbl", "ATTIVITÀ DEL BOT ATTIVO · ${bot_title(active)}", lbl_st)
+                            if active.runs.is_empty() {
+                                let e_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                                v.text_box("bot-runs-empty", "Il bot non è ancora partito.", .Fill, .Hug, e_st)
+                            } else {
+                                let total = active.runs.len()
+                                let from = if total > 3u64 { total - 3u64 } else { 0u64 }
+                                let k: u64 = 0u64
+                                while k < total - from {
+                                    let run = active.runs[total - 1u64 - k]
+                                    let ok_run = run.status == "ok"
+                                    let run_st = v.style(ui.Style {
+                                        bg: .Some(p.panel_forte)
+                                        border_w: 1.0
+                                        border: .Some(if ok_run { p.border } else { p.danger })
+                                        pad: ui.Insets.xy(8.0, 6.0)
+                                        radius: 0.0
+                                        corners: .Sharp
+                                    })
+                                    v.col("bot-run-$k", ui.Box { style: run_st, w: .Fill, gap: 3.0 }, |mut v| {
+                                        let when_st = st_text(mut v, 11.0, ui.FACE_MEDIUM, if ok_run { p.text2 } else { p.danger })
+                                        v.text_box("when", "${head(run.at, 16u64)} · ${run.status}", .Fill, .Hug, when_st)
+                                        let txt_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
+                                        render_text(mut v, "txt", if run.text.trim().is_empty() { "(nessun testo)".clone() } else { run.text.clone() }, txt_st)
+                                    })
+                                    k += 1u64
+                                }
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+
+                // Modelli pronti
+                if !s.bot_templates.is_empty() {
+                    let lbl_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.text2)
+                    v.text("bot-tpl-lbl", "PARTI DA UN MODELLO", lbl_st)
+                    v.row("bot-templates", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                        for i in 0..s.bot_templates.len() {
+                            let tpl = s.bot_templates[i]
+                            let label = if tpl.emoji.is_empty() { tpl.name.clone() } else { "${tpl.emoji} ${tpl.name}" }
+                            v.button_box("tpl-$i", label, .Hug, .Hug, st_small(mut v, p, false), Msg.BotTemplate(i.to_i64()))
+                        }
+                    })
+                }
+            })
+
+            if s.bots.is_empty() {
+                empty_hint(mut v, p, "Nessun bot salvato", "Premi «+ Nuovo bot» oppure scegli un modello qui sopra. I bot si salvano sul server NOKK e sono gli stessi che vedi dal browser.")
+            }
+            if !s.bots.is_empty() && visible.is_empty() {
+                let e_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                v.text_box("bot-no-match", "Nessun bot per «${s.bot_search.trim()}».", .Fill, .Hug, e_st)
+            }
+            for b in visible {
+                bot_card(s, p, b, mut v)
+            }
+
+            // Import / export JSON
+            let io_st = st_panel(mut v, p)
+            v.col("bot-io", ui.Box { style: io_st, w: .Fill, gap: 6.0 }, |mut v| {
+                let lbl_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.text2)
+                v.text("bot-io-lbl", "IMPORTA ED ESPORTA JSON", lbl_st)
+                let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                v.text_box("bot-io-hint", "Esporta il JSON di un bot con il pulsante sulla sua scheda e copialo. Per importare un bot, incolla qui il JSON e premi Importa: si apre l'editor con i dati e poi premi Salva bot.", .Fill, .Hug, hint_st)
+                let f_st = st_field(mut v, p)
+                v.field("bot-import-input", "Incolla qui il JSON del bot", s.bot_import, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: f_st }, |move t| Msg.BotImportInput(move t))
+                v.button_box("bot-import-btn", "Importa JSON", .Hug, .Hug, st_nav(mut v, p, false), Msg.BotImport)
+                if !s.bot_export.is_empty() {
+                    let exp_lbl = st_text(mut v, 11.0, ui.FACE_MEDIUM, p.text2)
+                    v.text("bot-export-lbl", "JSON del bot (selezionalo e copialo)", exp_lbl)
+                    let exp_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text)
+                    render_text(mut v, "bot-export", s.bot_export, exp_st)
+                    v.button_box("bot-export-close", "Chiudi JSON", .Hug, .Hug, st_nav(mut v, p, false), Msg.BotExportClose)
+                }
+            })
+        })
+    })
+}
+
+fn bot_card(s: AppState, p: Palette, b: Bot, mut v: ui.View<Msg>) {
+    let is_active = b.id == s.active_bot_id
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.panel)
+        border_w: 1.0
+        border: .Some(if is_active { p.accent } else { p.border })
+        pad: ui.Insets.all(10.0)
+        radius: 0.0
+        corners: .Sharp
+    })
+    v.col("bot-card-${b.id}", ui.Box { style: card_st, w: .Fill, gap: 6.0 }, |mut v| {
+        v.row("bot-card-head", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+            let name_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+            v.text_box("name", bot_title(b), .Fill, .Hug, name_st)
+            if is_active {
+                let act_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.accent_text)
+                v.text("badge-active", "ATTIVO", act_st)
+            }
+            if b.schedule.enabled {
+                let auto_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.text2)
+                v.text("badge-auto", "AUTO", auto_st)
+            }
+            if b.tools.terminal {
+                let warn_st = st_text(mut v, 11.0, ui.FACE_BOLD, p.danger)
+                v.text("badge-cmd", "COMANDI", warn_st)
+            }
+        })
+        let meta_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+        v.text_box("meta", "${bot_schedule_label(b)} · ${b.memory.len()} voci di memoria", .Fill, .Hug, meta_st)
+        let role_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
+        render_text(mut v, "role", if b.role.trim().is_empty() { "(nessun ruolo)".clone() } else { short(b.role, 220u64) }, role_st)
+        if !b.runs.is_empty() {
+            let last = b.runs[b.runs.len() - 1u64]
+            let run_st = st_text(mut v, 11.5, ui.FACE_REGULAR, if last.status == "ok" { p.text2 } else { p.danger })
+            v.text_box("last-run", "Ultimo controllo: ${head(last.at, 16u64)} · ${last.status}", .Fill, .Hug, run_st)
+        }
+        v.row("bot-card-actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            if is_active {
+                v.button_box("use", "In uso in chat", .Hug, .Hug, st_small(mut v, p, true), Msg.BotUse(""))
+            } else {
+                v.button_box("use", "Usa in chat", .Hug, .Hug, st_small(mut v, p, false), Msg.BotUse(b.id.clone()))
+            }
+            v.button_box("edit", "Modifica", .Hug, .Hug, st_small(mut v, p, false), Msg.BotEdit(b.id.clone()))
+            v.button_box("run", "Avvia ora", .Hug, .Hug, st_small(mut v, p, false), Msg.BotRun(b.id.clone()))
+            v.button_box("dup", "Duplica", .Hug, .Hug, st_small(mut v, p, false), Msg.BotDuplicate(b.id.clone()))
+            v.button_box("export", "Esporta JSON", .Hug, .Hug, st_small(mut v, p, false), Msg.BotExport(b.id.clone()))
+            v.space()
+            v.button_box("del", "Elimina", .Hug, .Hug, st_small(mut v, p, false), Msg.Confirm("bot:${b.id}"))
+        })
+        if s.confirm == "bot:${b.id}" {
+            confirm_row(mut v, p, "Eliminare il bot «${b.name}»? La sua memoria andrà persa.")
+        }
+    })
+}
+
+fn bot_editor_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let editing = !s.bot_edit_id.is_empty()
+    v.scroll("bot-editor-scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        let panel_st = st_panel(mut v, p)
+        v.col("bot-editor", ui.Box { style: panel_st, w: .Fill, gap: 8.0 }, |mut v| {
+            let title_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, p.text)
+            if editing {
+                v.text("bot-editor-title", "Modifica bot", title_st)
+            } else {
+                v.text("bot-editor-title", "Nuovo bot", title_st)
+            }
+            form_field(mut v, p, "bot-name", "Nome", "Es. Ricercatore", s.bot_name, |move t| Msg.BotName(move t))
+            form_field(mut v, p, "bot-emoji", "Emoji o icona (facoltativa)", "Es. 🤖", s.bot_emoji, |move t| Msg.BotEmoji(move t))
+            form_field(mut v, p, "bot-role", "Ruolo e istruzioni", "Cosa fa il bot, come risponde", s.bot_role, |move t| Msg.BotRole(move t))
+
+            let lbl_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.text2)
+            v.text("bot-tools-lbl", "Strumenti", lbl_st)
+            v.row("bot-tools", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                if s.bot_terminal {
+                    v.button_box("bot-terminal", "Terminale: sì", .Hug, .Hug, st_nav(mut v, p, true), Msg.BotToggleTerminal)
+                } else {
+                    v.button_box("bot-terminal", "Terminale: no", .Hug, .Hug, st_nav(mut v, p, false), Msg.BotToggleTerminal)
+                }
+                if s.bot_app_tools {
+                    v.button_box("bot-apptools", "Strumenti app: sì", .Hug, .Hug, st_nav(mut v, p, true), Msg.BotToggleAppTools)
+                } else {
+                    v.button_box("bot-apptools", "Strumenti app: no", .Hug, .Hug, st_nav(mut v, p, false), Msg.BotToggleAppTools)
+                }
+            })
+
+            v.text("bot-sched-lbl", "Avvio automatico", lbl_st)
+            v.row("bot-sched-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                if s.bot_sched_enabled {
+                    v.button_box("bot-sched-toggle", "Avvio automatico: sì", .Hug, .Hug, st_nav(mut v, p, true), Msg.BotSchedToggle)
+                } else {
+                    v.button_box("bot-sched-toggle", "Avvio automatico: no", .Hug, .Hug, st_nav(mut v, p, false), Msg.BotSchedToggle)
+                }
+            })
+            form_field(mut v, p, "bot-time", "Ora (HH:MM)", "Es. 07:30", s.bot_sched_time, |move t| Msg.BotSchedTime(move t))
+            v.text("bot-days-lbl", "Giorni (nessuno = tutti i giorni)", lbl_st)
+            v.row("bot-days", ui.Box { w: .Fill, gap: 4.0, align: .Center }, |mut v| {
+                for i in 0..7u64 {
+                    let day = i.to_i64()
+                    let lbl = match i {
+                        0u64 => "Lun".clone()
+                        1u64 => "Mar".clone()
+                        2u64 => "Mer".clone()
+                        3u64 => "Gio".clone()
+                        4u64 => "Ven".clone()
+                        5u64 => "Sab".clone()
+                        _ => "Dom".clone()
+                    }
+                    v.button_box("bot-day-$i", lbl, .Hug, .Hug, st_small(mut v, p, bot_has_day(s.bot_sched_days, day)), Msg.BotDay(day))
+                }
+            })
+            form_field(mut v, p, "bot-prompt", "Cosa fa quando parte da solo", "Es. Controlla gli eventi di oggi", s.bot_sched_prompt, |move t| Msg.BotSchedPrompt(move t))
+
+            v.text("bot-mem-lbl", "Memoria del bot", lbl_st)
+            if s.bot_memory.is_empty() {
+                let e_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+                v.text_box("bot-mem-empty", "Nessuna voce salvata. Scrivi un fatto qui sotto e premi Aggiungi.", .Fill, .Hug, e_st)
+            }
+            for i in 0..s.bot_memory.len() {
+                let fact = s.bot_memory[i]
+                v.row_ix(i, ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                    let f_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
+                    v.text_box("fact", fact, .Fill, .Hug, f_st)
+                    v.button_box("mem-del", "Rimuovi", .Hug, .Hug, st_small(mut v, p, false), Msg.BotMemoryRemove(i.to_i64()))
+                })
+            }
+            v.row("bot-mem-add", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                let f_st = st_field(mut v, p)
+                v.field("bot-memory-input", "Nuova voce di memoria", s.bot_memory_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: f_st }, |move t| Msg.BotMemoryInput(move t))
+                v.button_box("bot-memory-add", "Aggiungi", .Hug, .Fixed { pt: 32.0 }, st_nav(mut v, p, false), Msg.BotMemoryAdd)
+            })
+            form_field(mut v, p, "bot-webhook", "Webhook Slack/Teams/Discord (facoltativo, https://)", "https://hooks.example/…", s.bot_webhook, |move t| Msg.BotWebhook(move t))
+
+            v.row("bot-editor-actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                v.button_box("bot-save", "Salva bot", .Hug, .Hug, st_primary(mut v, p), Msg.BotSave)
+                v.button_box("bot-cancel", "Annulla", .Hug, .Hug, st_nav(mut v, p, false), Msg.BotEditCancel)
+            })
+            let hint_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+            v.text_box("bot-editor-hint", "Il risultato dei controlli viene inviato al webhook. Incolla l'indirizzo del webhook in ingresso del canale. La memoria può contenere al massimo 50 voci.", .Fill, .Hug, hint_st)
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Disegno: pipeline
+// ---------------------------------------------------------------------------
+
+fn pipe_bot_label(s: AppState, id: str) -> str {
+    if id.is_empty() { return "(nessun bot)".clone() }
+    match find_bot(s, id) {
+        .Some(b) => bot_title(b)
+        .None => "(bot eliminato)".clone()
+    }
+}
+
+fn pipelines_view(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    v.scroll("pipe-scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.col("pipe-body", ui.Box { w: .Fill, gap: 8.0 }, |mut v| {
+            let help_st = st_text(mut v, 12.0, ui.FACE_REGULAR, p.text2)
+            v.text_box("pipe-help", "Tre bot in fila: uno propone le idee, uno sviluppa quella che scegli, l'ultimo controlla il lavoro e scrive il report finale. Lo stato vive sul server e lo vedi anche dal pannello Bot del browser.", .Fill, .Hug, help_st)
+
+            let panel_st = st_panel(mut v, p)
+            v.col("pipe-create", ui.Box { style: panel_st, w: .Fill, gap: 6.0 }, |mut v| {
+                let title_st = st_text(mut v, 15.0, ui.FACE_SEMIBOLD, p.text)
+                v.text("pipe-create-title", "Nuova pipeline", title_st)
+                form_field(mut v, p, "pipe-topic", "Cosa vuoi aggiungere a NOKK?", "Es. Una pagina per i promemoria", s.pipe_topic, |move t| Msg.PipeTopic(move t))
+                v.row("pipe-roles", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                    v.button_box("pipe-idea", "Bot idee: ${pipe_bot_label(s, s.pipe_idea)} · cambia", .Hug, .Hug, st_small(mut v, p, false), Msg.PipeCycle(0))
+                    v.button_box("pipe-build", "Bot sviluppo: ${pipe_bot_label(s, s.pipe_build)} · cambia", .Hug, .Hug, st_small(mut v, p, false), Msg.PipeCycle(1))
+                    v.button_box("pipe-review", "Bot revisione: ${pipe_bot_label(s, s.pipe_review)} · cambia", .Hug, .Hug, st_small(mut v, p, false), Msg.PipeCycle(2))
+                })
+                v.row("pipe-opts", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                    if s.pipe_terminal {
+                        v.button_box("pipe-terminal", "Consenti comandi a sviluppo e revisione: sì", .Hug, .Hug, st_nav(mut v, p, true), Msg.PipeToggleTerminal)
+                    } else {
+                        v.button_box("pipe-terminal", "Consenti comandi a sviluppo e revisione: no", .Hug, .Hug, st_nav(mut v, p, false), Msg.PipeToggleTerminal)
+                    }
+                    v.space()
+                    if s.bots.len() < 3u64 {
+                        v.button_box("pipe-create-btn", "Servono 3 bot", .Hug, .Hug, st_small(mut v, p, false), Msg.PipeCreate)
+                    } else {
+                        v.button_box("pipe-create-btn", "Avvia pipeline", .Hug, .Hug, st_primary(mut v, p), Msg.PipeCreate)
+                    }
+                })
+                let hint_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+                v.text_box("pipe-create-hint", "Servono tre bot diversi già creati. Dopo l'avvio, il bot delle idee propone alcune possibilità: scegli il numero o scrivi l'idea da sviluppare.", .Fill, .Hug, hint_st)
+            })
+
+            if s.pipelines.is_empty() {
+                empty_hint(mut v, p, "Nessuna pipeline", "Crea prima tre bot nella scheda «Bot», poi scrivi l'argomento qui sopra e premi «Avvia pipeline».")
+            }
+            for i in 0..s.pipelines.len() {
+                let pl = s.pipelines[i]
+                let card_st = v.style(ui.Style {
+                    bg: .Some(p.panel)
+                    border_w: 1.0
+                    border: .Some(if pl.status == "error" { p.danger } else { p.border })
+                    pad: ui.Insets.all(10.0)
+                    radius: 0.0
+                    corners: .Sharp
+                })
+                v.col("pipe-card-${pl.id}", ui.Box { style: card_st, w: .Fill, gap: 6.0 }, |mut v| {
+                    v.row("pipe-head", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                        let t_st = st_text(mut v, 14.5, ui.FACE_SEMIBOLD, p.text)
+                        v.text_box("pipe-topic", short(pl.topic, 90u64), .Fill, .Hug, t_st)
+                        let s_st = st_text(mut v, 11.5, ui.FACE_BOLD, if pl.status == "error" { p.danger } else { p.accent_text })
+                        v.text("pipe-status", pipe_status_label(pl.status), s_st)
+                    })
+                    let names_st = st_text(mut v, 11.5, ui.FACE_REGULAR, p.text2)
+                    v.text_box("pipe-names", "Idee: ${pl.names.idea} · Sviluppo: ${pl.names.build} · Revisione: ${pl.names.review}", .Fill, .Hug, names_st)
+                    let body_st = st_text(mut v, 12.5, ui.FACE_REGULAR, p.text)
+                    if !pl.stages.ideas.is_empty() {
+                        v.text("pipe-ideas-lbl", "Idee", st_text(mut v, 11.0, ui.FACE_BOLD, p.text2))
+                        render_text(mut v, "pipe-ideas", pl.stages.ideas, body_st)
+                    }
+                    if !pl.choice.is_empty() {
+                        let c_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.accent_text)
+                        v.text_box("pipe-choice", "Scelta: ${short(pl.choice, 200u64)}", .Fill, .Hug, c_st)
+                    }
+                    if !pl.stages.build.is_empty() {
+                        v.text("pipe-build-lbl", "Sviluppo", st_text(mut v, 11.0, ui.FACE_BOLD, p.text2))
+                        render_text(mut v, "pipe-build", pl.stages.build, body_st)
+                    }
+                    if !pl.stages.review.is_empty() {
+                        v.text("pipe-review-lbl", "Revisione", st_text(mut v, 11.0, ui.FACE_BOLD, p.text2))
+                        render_text(mut v, "pipe-review", pl.stages.review, body_st)
+                    }
+                    if !pl.report.is_empty() {
+                        v.text("pipe-report-lbl", "Report finale", st_text(mut v, 11.0, ui.FACE_BOLD, p.text2))
+                        render_text(mut v, "pipe-report", pl.report, body_st)
+                    }
+                    if !pl.error.is_empty() {
+                        let e_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, p.danger)
+                        render_text(mut v, "pipe-error", pl.error, e_st)
+                    }
+                    if pl.status == "choosing" {
+                        v.row("pipe-choose-row", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                            let f_st = st_field(mut v, p)
+                            let current: str = s.pipe_choices.lookup(pl.id) ?? ""
+                            let pid = pl.id.clone()
+                            v.field("pipe-choice-input", "Numero o testo dell'idea da sviluppare", current, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: f_st }, |move text| Msg.PipeChoiceInput { id: pid.clone(), text: move text })
+                            v.button_box("pipe-choose-btn", "Avvia sviluppo", .Hug, .Fixed { pt: 32.0 }, st_primary(mut v, p), Msg.PipeChoose(pl.id.clone()))
+                        })
+                    }
+                    v.row("pipe-actions", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                        let meta_st = st_text(mut v, 11.0, ui.FACE_REGULAR, p.text2)
+                        v.text_box("pipe-updated", "Aggiornata: ${head(pl.updated_at, 16u64)}", .Fill, .Hug, meta_st)
+                        v.button_box("pipe-del", "Ferma ed elimina", .Hug, .Hug, st_small(mut v, p, false), Msg.Confirm("pipe:${pl.id}"))
+                    })
+                    if s.confirm == "pipe:${pl.id}" {
+                        confirm_row(mut v, p, "Fermare ed eliminare questa pipeline? Il server non ha un comando di sola pausa: l'eliminazione ferma lo stato della pipeline.")
+                    }
+                })
+            }
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: bot
+// ---------------------------------------------------------------------------
+
+fn clear_bot_editor_fields(mut s: AppState) {
+    s.bot_edit_id = ""
+    s.bot_name = ""
+    s.bot_emoji = ""
+    s.bot_role = ""
+    s.bot_terminal = false
+    s.bot_app_tools = true
+    s.bot_sched_enabled = false
+    s.bot_sched_time = "07:00"
+    s.bot_sched_days.clear()
+    s.bot_sched_prompt = ""
+    s.bot_memory.clear()
+    s.bot_memory_input = ""
+    s.bot_webhook = ""
+}
+
+fn open_bot_editor(mut s: AppState) {
+    s.bot_edit_open = true
+    s.bot_pipeline = false
+    s.confirm = ""
+}
+
+fn close_bot_editor(mut s: AppState) {
+    s.bot_edit_open = false
+    s.confirm = ""
+    clear_bot_editor_fields(mut s)
+}
+
+fn bot_editor_new(mut s: AppState) {
+    clear_bot_editor_fields(mut s)
+    open_bot_editor(mut s)
+    set_ok(mut s, "Nuovo bot: compila i campi e premi Salva bot.")
+}
+
+fn bot_editor_fill(mut s: AppState, b: Bot, keep_id: bool) {
+    clear_bot_editor_fields(mut s)
+    if keep_id { s.bot_edit_id = b.id.clone() }
+    s.bot_name = b.name.clone()
+    s.bot_emoji = b.emoji.clone()
+    s.bot_role = b.role.clone()
+    s.bot_terminal = b.tools.terminal
+    s.bot_app_tools = b.tools.app_tools
+    s.bot_sched_enabled = b.schedule.enabled
+    s.bot_sched_time = if b.schedule.time.is_empty() { "07:00".clone() } else { b.schedule.time.clone() }
+    s.bot_sched_prompt = b.schedule.prompt.clone()
+    for d in b.schedule.days { s.bot_sched_days.push(d) }
+    for m in b.memory { s.bot_memory.push(m.clone()) }
+    s.bot_webhook = b.notify_webhook.clone()
+    open_bot_editor(mut s)
+}
+
+fn bot_editor_template(mut s: AppState, ix: i64) {
+    if ix < 0 { return }
+    let i = ix.to_u64()
+    if i >= s.bot_templates.len() { return }
+    let tpl = s.bot_templates[i]
+    clear_bot_editor_fields(mut s)
+    s.bot_name = tpl.name.clone()
+    s.bot_emoji = tpl.emoji.clone()
+    s.bot_role = tpl.role.clone()
+    s.bot_terminal = tpl.tools.terminal
+    s.bot_app_tools = tpl.tools.app_tools
+    s.bot_sched_prompt = tpl.schedule_prompt.clone()
+    open_bot_editor(mut s)
+    set_ok(mut s, "Modello «${tpl.name}» caricato: controlla i dati e premi Salva bot.")
+}
+
+fn bot_editor_edit(mut s: AppState, id: str) {
+    match find_bot(s, id) {
+        .Some(b) => {
+            bot_editor_fill(mut s, b, true)
+            set_ok(mut s, "Modifica il bot e premi Salva bot.")
+        }
+        .None => set_error(mut s, "Bot non trovato nell'elenco caricato. Premi Aggiorna.")
+    }
+}
+
+fn bot_editor_duplicate(mut s: AppState, id: str) {
+    match find_bot(s, id) {
+        .Some(b) => {
+            bot_editor_fill(mut s, b, false)
+            s.bot_name = "${short(b.name, 40u64)} (copia)"
+            set_ok(mut s, "Copia del bot pronta: cambia il nome se vuoi e premi Salva bot.")
+        }
+        .None => set_error(mut s, "Bot non trovato nell'elenco caricato. Premi Aggiorna.")
+    }
+}
+
+fn bot_toggle_day(mut s: AppState, day: i64) {
+    let out: Vec<i64> = Vec.new<i64>()
+    let found = false
+    for d in s.bot_sched_days {
+        if d == day { found = true } else { out.push(d) }
+    }
+    if !found { out.push(day) }
+    s.bot_sched_days = out
+}
+
+fn bot_memory_add(mut s: AppState) {
+    let fact = s.bot_memory_input.trim()
+    if fact.is_empty() {
+        set_error(mut s, "Scrivi la voce di memoria da aggiungere al bot.")
+        return
+    }
+    for m in s.bot_memory {
+        if m == fact {
+            s.bot_memory_input = ""
+            set_error(mut s, "Questa voce è già nella memoria del bot.")
+            return
+        }
+    }
+    if s.bot_memory.len() >= 50u64 {
+        set_error(mut s, "La memoria del bot può contenere al massimo 50 voci.")
+        return
+    }
+    s.bot_memory.push(fact.clone())
+    s.bot_memory_input = ""
+    set_ok(mut s, "Voce aggiunta alla memoria del bot.")
+}
+
+fn bot_memory_remove(mut s: AppState, ix: i64) {
+    if ix < 0 { return }
+    let i = ix.to_u64()
+    if i >= s.bot_memory.len() { return }
+    let out: Vec<str> = Vec.new<str>()
+    for k in 0..s.bot_memory.len() {
+        if k != i { out.push(s.bot_memory[k].clone()) }
+    }
+    s.bot_memory = out
+    set_ok(mut s, "Voce rimossa dalla memoria del bot.")
+}
+
+fn valid_time(t: str) -> bool {
+    let b: [u8] = t
+    if b.len() != 5u64 { return false }
+    if b[2u64] != 58u8 { return false }
+    let h0 = b[0u64]
+    let h1 = b[1u64]
+    let m0 = b[3u64]
+    let m1 = b[4u64]
+    if h0 < 48u8 || h0 > 50u8 || h1 < 48u8 || h1 > 57u8 { return false }
+    if m0 < 48u8 || m0 > 57u8 || m1 < 48u8 || m1 > 57u8 { return false }
+    let hour = (h0 - 48u8) * 10u8 + (h1 - 48u8)
+    hour < 24u8
+}
+
+fn bot_save_action(mut s: AppState) needs { http.Client } {
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    let name = s.bot_name.trim()
+    if name.is_empty() {
+        set_error(mut s, "Scrivi il nome del bot.")
+        return
+    }
+    let role = s.bot_role.trim()
+    if role.is_empty() {
+        set_error(mut s, "Scrivi il ruolo e le istruzioni del bot.")
+        return
+    }
+    let time = s.bot_sched_time.trim()
+    if s.bot_sched_enabled {
+        if !valid_time(time) {
+            set_error(mut s, "L'ora dell'avvio automatico deve essere nel formato HH:MM, per esempio 07:30.")
+            return
+        }
+        if s.bot_sched_prompt.trim().is_empty() {
+            set_error(mut s, "Scrivi cosa deve fare il bot quando si avvia da solo.")
+            return
+        }
+    }
+    let webhook = s.bot_webhook.trim()
+    if !webhook.is_empty() && !webhook.starts_with("https://") {
+        set_error(mut s, "Il webhook deve essere un indirizzo https:// senza credenziali.")
+        return
+    }
+    let input = BotIn {
+        id: s.bot_edit_id.clone()
+        name: name.clone()
+        emoji: s.bot_emoji.trim().clone()
+        role: role.clone()
+        tools: BotToolsIn { terminal: s.bot_terminal, app_tools: s.bot_app_tools }
+        schedule: BotScheduleIn {
+            enabled: s.bot_sched_enabled
+            time: if time.is_empty() { "07:00".clone() } else { time.clone() }
+            days: s.bot_sched_days.clone()
+            prompt: s.bot_sched_prompt.trim().clone()
+        }
+        memory: s.bot_memory.clone()
+        notify_webhook: webhook.clone()
+    }
+    let r = try save_bot_web(s.config, input)
+    match r {
+        .Ok(rep) => {
+            s.bots = rep.bots
+            s.bot_templates = rep.templates
+            close_bot_editor(mut s)
+            set_ok(mut s, "Bot «${short(name, 50u64)}» salvato.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn bot_delete_action(mut s: AppState, id: str) needs { http.Client } {
+    let r = try delete_bot_web(s.config, id)
+    match r {
+        .Ok(rep) => {
+            s.bots = rep.bots
+            s.bot_templates = rep.templates
+            if s.active_bot_id == id { s.active_bot_id = "" }
+            if s.bot_edit_id == id { close_bot_editor(mut s) }
+            s.confirm = ""
+            set_ok(mut s, "Bot eliminato.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn bot_run_action(mut s: AppState, id: str, mut cmds: ui.Cmds<Msg>) needs { http.Client } {
+    let name = match find_bot(s, id) {
+        .Some(b) => b.name.clone()
+        .None => "Bot".clone()
+    }
+    let r = try run_bot_web(s.config, id)
+    match r {
+        .Ok(rep) => {
+            s.bots = rep.bots
+            s.bot_templates = rep.templates
+            set_ok(mut s, "Esecuzione di «${short(name, 40u64)}» avviata. Il risultato compare tra poco negli ultimi controlli.")
+            cmds.after(std.time.millis(4000), Msg.BotPoll)
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn bot_use_action(mut s: AppState, id: str) {
+    if id.is_empty() {
+        s.active_bot_id = ""
+        s.screen = Screen.Chat
+        s.confirm = ""
+        set_ok(mut s, "Chat normale: nessun bot attivo in questa conversazione.")
+        return
+    }
+    match find_bot(s, id) {
+        .Some(b) => {
+            s.active_bot_id = b.id.clone()
+            s.screen = Screen.Chat
+            s.confirm = ""
+            set_ok(mut s, "Bot «${bot_title(b)}» attivo in questa conversazione. Scrivi un messaggio a NOKK.")
+        }
+        .None => set_error(mut s, "Bot non trovato nell'elenco caricato. Premi Aggiorna.")
+    }
+}
+
+fn bot_export_action(mut s: AppState, id: str) {
+    match find_bot(s, id) {
+        .Some(b) => {
+            s.bot_export = std.json.encode<Bot>(b)
+            set_ok(mut s, "JSON del bot pronto qui sotto: selezionalo e copialo.")
+        }
+        .None => set_error(mut s, "Bot non trovato nell'elenco caricato. Premi Aggiorna.")
+    }
+}
+
+fn bot_import_action(mut s: AppState) {
+    let text = s.bot_import.trim()
+    if text.is_empty() {
+        set_error(mut s, "Incolla il JSON di un bot prima di importarlo.")
+        return
+    }
+    let parsed = try std.json.decode<Bot>(text)
+    match parsed {
+        .Ok(b) => {
+            if b.name.trim().is_empty() {
+                set_error(mut s, "Il JSON non contiene il nome del bot.")
+                return
+            }
+            bot_editor_fill(mut s, b, false)
+            s.bot_import = ""
+            set_ok(mut s, "Bot importato: controlla i dati e premi Salva bot.")
+        }
+        .Err(_) => set_error(mut s, "Il testo non è un JSON di bot valido.")
+    }
+}
+
+fn load_bots(mut s: AppState, announce: bool) needs { http.Client } {
+    if !s.config.is_complete() {
+        if announce { set_error(mut s, MISSING_CONFIG_MSG.clone()) }
+        return
+    }
+    let r = try list_bots_web(s.config)
+    match r {
+        .Ok(payload) => {
+            s.bots = payload.bots
+            s.bot_templates = payload.templates
+            if !s.active_bot_id.is_empty() && !bot_in_list(s, s.active_bot_id) {
+                s.active_bot_id = ""
+            }
+            if announce { set_ok(mut s, "Bot aggiornati (${s.bots.len()}).") }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn open_bot_screen(mut s: AppState) needs { http.Client } {
+    s.screen = Screen.Bot
+    s.bot_pipeline = false
+    s.bot_edit_open = false
+    s.confirm = ""
+    load_bots(mut s, true)
+}
+
+// ---------------------------------------------------------------------------
+// Azioni: pipeline
+// ---------------------------------------------------------------------------
+
+fn ensure_pipe_bots(mut s: AppState) {
+    if s.bots.is_empty() {
+        s.pipe_idea = ""
+        s.pipe_build = ""
+        s.pipe_review = ""
+        return
+    }
+    if s.pipe_idea.is_empty() || !bot_in_list(s, s.pipe_idea) {
+        s.pipe_idea = s.bots[0u64].id.clone()
+    }
+    if s.pipe_build.is_empty() || !bot_in_list(s, s.pipe_build) {
+        s.pipe_build = if s.bots.len() > 1u64 { s.bots[1u64].id.clone() } else { s.bots[0u64].id.clone() }
+    }
+    if s.pipe_review.is_empty() || !bot_in_list(s, s.pipe_review) {
+        s.pipe_review = if s.bots.len() > 2u64 { s.bots[2u64].id.clone() } else if s.bots.len() > 1u64 { s.bots[1u64].id.clone() } else { s.bots[0u64].id.clone() }
+    }
+}
+
+fn pipe_cycle_bot(mut s: AppState, role: i64) {
+    if s.bots.is_empty() {
+        set_error(mut s, "Crea prima tre bot nella scheda Bot, poi avvia una pipeline.")
+        return
+    }
+    ensure_pipe_bots(mut s)
+    let current: str = match role {
+        0 => s.pipe_idea.clone()
+        1 => s.pipe_build.clone()
+        _ => s.pipe_review.clone()
+    }
+    let idx: u64 = 0u64
+    let found = false
+    for i in 0..s.bots.len() {
+        if s.bots[i].id == current { idx = i; found = true }
+    }
+    let next: u64 = if found { (idx + 1u64) % s.bots.len() } else { 0u64 }
+    let next_id = s.bots[next].id.clone()
+    match role {
+        0 => { s.pipe_idea = next_id }
+        1 => { s.pipe_build = next_id }
+        _ => { s.pipe_review = next_id }
+    }
+}
+
+fn pipe_poll_action(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { http.Client } {
+    if !(s.screen is .Bot) || !s.bot_pipeline { return }
+    let r = try list_pipelines_web(s.config)
+    match r {
+        .Ok(rep) => {
+            s.pipelines = rep.pipelines
+            if any_pipe_running(s.pipelines) {
+                cmds.after(std.time.millis(3000), Msg.PipePoll)
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn load_pipelines(mut s: AppState, announce: bool) needs { http.Client } {
+    if !s.config.is_complete() {
+        if announce { set_error(mut s, MISSING_CONFIG_MSG.clone()) }
+        return
+    }
+    let r = try list_pipelines_web(s.config)
+    match r {
+        .Ok(rep) => {
+            s.pipelines = rep.pipelines
+            ensure_pipe_bots(mut s)
+            if announce { set_ok(mut s, "Pipeline aggiornate (${s.pipelines.len()}).") }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn open_pipelines_screen(mut s: AppState) needs { http.Client } {
+    s.screen = Screen.Bot
+    s.bot_pipeline = true
+    s.bot_edit_open = false
+    s.confirm = ""
+    load_bots(mut s, false)
+    load_pipelines(mut s, true)
+}
+
+fn pipe_create_action(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { http.Client } {
+    if !s.config.is_complete() {
+        set_error(mut s, MISSING_CONFIG_MSG.clone())
+        return
+    }
+    let topic = s.pipe_topic.trim()
+    if topic.is_empty() {
+        set_error(mut s, "Scrivi su cosa deve lavorare la pipeline.")
+        return
+    }
+    ensure_pipe_bots(mut s)
+    if s.bots.len() < 3u64 {
+        set_error(mut s, "Servono almeno tre bot per avviare una pipeline. Creane altri nella scheda Bot.")
+        return
+    }
+    if s.pipe_idea == s.pipe_build || s.pipe_idea == s.pipe_review || s.pipe_build == s.pipe_review {
+        set_error(mut s, "Servono tre bot diversi: idee, sviluppo e revisione. Cambia i bot con i pulsanti qui sopra.")
+        return
+    }
+    let r = try create_pipeline_web(s.config, topic.clone(), s.pipe_idea.clone(), s.pipe_build.clone(), s.pipe_review.clone(), s.pipe_terminal)
+    match r {
+        .Ok(rep) => {
+            s.pipelines = rep.pipelines
+            s.pipe_topic = ""
+            set_ok(mut s, "Pipeline avviata: il bot delle idee sta lavorando.")
+            cmds.after(std.time.millis(2500), Msg.PipePoll)
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn pipe_choose_action(mut s: AppState, id: str, mut cmds: ui.Cmds<Msg>) needs { http.Client } {
+    let choice: str = s.pipe_choices.lookup(id) ?? ""
+    if choice.trim().is_empty() {
+        set_error(mut s, "Scrivi il numero o il testo dell'idea da sviluppare.")
+        return
+    }
+    let r = try choose_pipeline_web(s.config, id, choice.trim())
+    match r {
+        .Ok(rep) => {
+            s.pipelines = rep.pipelines
+            s.pipe_choices.insert(id.clone(), "")
+            set_ok(mut s, "Scelta registrata: il bot dello sviluppo sta lavorando.")
+            cmds.after(std.time.millis(2500), Msg.PipePoll)
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn pipe_delete_action(mut s: AppState, id: str) needs { http.Client } {
+    let r = try delete_pipeline_web(s.config, id)
+    match r {
+        .Ok(rep) => {
+            s.pipelines = rep.pipelines
+            s.pipe_choices.insert(id.clone(), "")
+            s.confirm = ""
+            set_ok(mut s, "Pipeline fermata ed eliminata.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}

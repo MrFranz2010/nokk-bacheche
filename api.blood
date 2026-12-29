@@ -132,6 +132,7 @@ pub struct ChatMessageJson {
 struct ChatSendBody {
     messages: Vec<ChatMessageJson>
     stream: bool
+    bot_id: str
 }
 
 @derive(std.Json)
@@ -288,6 +289,7 @@ pub enum ApiError {
     InvalidKey
     Unreachable { detail: str }
     Unauthorized
+    WebLogin
     NotFound
     Server { status: u16, message: str }
     BadResponse { detail: str }
@@ -300,6 +302,7 @@ pub fn ApiError.message(e: ApiError) -> str {
         ApiError.InvalidKey => "La chiave API contiene caratteri non validi. Ricopiala dalle impostazioni di NOKK."
         ApiError.Unreachable { detail } => "Server NOKK non raggiungibile. Controlla l'indirizzo e che il server sia acceso. ($detail)"
         ApiError.Unauthorized => "Chiave API non valida o senza permessi. Controlla la chiave nelle impostazioni."
+        ApiError.WebLogin => "Il server NOKK richiede l'accesso web. Inserisci utente e password web in Impostazioni e premi Salva."
         ApiError.NotFound => "Elemento non trovato sul server. Aggiorna e riprova."
         ApiError.Server { status, message } => "Il server NOKK ha risposto con un errore ($status): $message"
         ApiError.BadResponse { detail } => "Risposta del server non valida: $detail"
@@ -445,7 +448,12 @@ pub fn delete_card(cfg: Config, card_id: str) -> () needs { http.Client } fails 
 /// POST /api/v1/chat: avvia una richiesta e restituisce l'identificativo del job.
 /// Il server risponde 202 con `{"job_id": "..."}` (versioni vecchie: `{"job": "..."}`).
 pub fn start_chat(cfg: Config, messages: Vec<ChatMessageJson>) -> str needs { http.Client } fails { ApiError } {
-    let body: ChatStart = post_json(cfg, "/chat", ChatSendBody { messages: messages.clone(), stream: true })?
+    start_chat_with_bot(cfg, messages, "")?
+}
+
+/// POST /api/v1/chat con un bot attivo (`bot_id` vuoto = chat normale).
+pub fn start_chat_with_bot(cfg: Config, messages: Vec<ChatMessageJson>, bot_id: str) -> str needs { http.Client } fails { ApiError } {
+    let body: ChatStart = post_json(cfg, "/chat", ChatSendBody { messages: messages.clone(), stream: true, bot_id: bot_id.clone() })?
     if !body.job_id.is_empty() { return body.job_id }
     body.job
 }
