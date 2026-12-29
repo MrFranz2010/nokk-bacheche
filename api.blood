@@ -1,0 +1,205 @@
+/// Client HTTP per le rotte bacheche di NOKK (`/api/v1/boards/...` con `X-API-Key`).
+namespace nokkdesk
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct BoardSummary {
+    pub id: str
+    pub name: str
+    pub creator: str = ""
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Member {
+    pub id: str
+    pub name: str
+    pub role: str = "member"
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct BoardList {
+    pub id: str
+    pub name: str
+    pub position: i64 = 0
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Card {
+    pub id: str
+    pub list_id: str
+    pub title: str
+    pub description: str = ""
+    pub position: i64 = 0
+    pub label: Option<str> = .None
+    pub color: Option<str> = .None
+    pub due: Option<str> = .None
+    pub assignee: Option<str> = .None
+    pub done: bool = false
+    pub list_name: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Board {
+    pub id: str
+    pub name: str
+    pub creator: str = ""
+    pub members: Vec<Member> = []
+    pub lists: Vec<BoardList> = []
+    pub cards: Vec<Card> = []
+}
+
+@derive(std.Json)
+struct BoardsBody {
+    boards: Vec<BoardSummary>
+}
+
+@derive(std.Json)
+struct BoardBody {
+    board: Board
+}
+
+@derive(std.Json)
+struct CardsBody {
+    cards: Vec<Card>
+}
+
+@derive(std.Json)
+struct CardBody {
+    card: Card
+}
+
+@derive(std.Json)
+struct ErrorBody {
+    error: str = ""
+}
+
+@derive(std.Json)
+struct CreateCardBody {
+    title: str
+}
+
+@derive(Copy, std.Json)
+struct SetDoneBody {
+    done: bool
+}
+
+@derive(std.Json)
+struct MoveCardBody {
+    list_id: str
+}
+
+/// Errori leggibili delle chiamate a NOKK.
+@derive(std.Eq, std.Show)
+pub enum ApiError {
+    MissingConfig
+    InvalidKey
+    Unreachable { detail: str }
+    Unauthorized
+    NotFound
+    Server { status: u16, message: str }
+    BadResponse { detail: str }
+}
+
+/// Messaggio in italiano per l'utente.
+pub fn ApiError.message(e: ApiError) -> str {
+    match e {
+        ApiError.MissingConfig => "Mancano l'indirizzo del server o la chiave API. Controllali nelle impostazioni."
+        ApiError.InvalidKey => "La chiave API contiene caratteri non validi. Ricopiala dalle impostazioni di NOKK."
+        ApiError.Unreachable { detail } => "Server NOKK non raggiungibile. Controlla l'indirizzo e che il server sia acceso. ($detail)"
+        ApiError.Unauthorized => "Chiave API non valida o senza permessi. Controlla la chiave nelle impostazioni."
+        ApiError.NotFound => "Elemento non trovato sul server. Aggiorna la bacheca."
+        ApiError.Server { status, message } => "Il server NOKK ha risposto con un errore ($status): $message"
+        ApiError.BadResponse { detail } => "Risposta del server non valida: $detail"
+    }
+}
+
+priv fn api_url(cfg: Config, path: str) -> str {
+    "${cfg.url.trim()}/api/v1$path"
+}
+
+priv fn authed(move req: http.ClientRequest, cfg: Config) -> http.ClientRequest fails { ApiError } {
+    let key = cfg.api_key.trim()
+    let r = try { req.with_header("X-API-Key", key)? } catch { _ => fail ApiError.InvalidKey }
+    let r2 = try { r.with_header("Accept", "application/json")? } catch { _ => fail ApiError.InvalidKey }
+    r2.with_timeout(http.ClientTimeout { total_ms: 15_000 })
+}
+
+priv fn decode_reply<T: std.Json>(resp: http.ClientResponse) -> T fails { ApiError } {
+    let status: u16 = resp.status
+    let text: str = try { resp.text()? } catch { e => fail ApiError.BadResponse { detail: e.describe() } }
+    if status < 200u16 || status >= 300u16 {
+        let parsed = try std.json.decode<ErrorBody>(text)
+        let msg: str = match parsed {
+            .Ok(b) => b.error
+            .Err(_) => ""
+        }
+        if status == 401u16 || status == 403u16 { fail ApiError.Unauthorized }
+        if status == 404u16 { fail ApiError.NotFound }
+        if msg.trim().is_empty() { fail ApiError.Server { status, message: "codice HTTP $status" } }
+        fail ApiError.Server { status, message: msg }
+    }
+    let out = try std.json.decode<T>(text)
+    match out {
+        .Ok(v) => v
+        .Err(_) => fail ApiError.BadResponse { detail: "il corpo della risposta non è JSON valido" }
+    }
+}
+
+priv fn send<T: std.Json>(move req: http.ClientRequest) -> T needs { http.Client } fails { ApiError } {
+    let resp = try { http.Client.execute(req)? } catch { e => fail ApiError.Unreachable { detail: e.describe() } }
+    decode_reply<T>(resp)?
+}
+
+/// GET /api/v1/boards: elenco delle bacheche (serve la chiave API dell'amministratore del server).
+pub fn list_boards(cfg: Config) -> Vec<BoardSummary> needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let req = authed(http.ClientRequest.get(api_url(cfg, "/boards")), cfg)?
+    let body: BoardsBody = send(req)?
+    body.boards
+}
+
+/// GET /api/v1/boards/{id}: dettaglio della bacheca (liste, card, membri).
+pub fn get_board(cfg: Config, board_id: str) -> Board needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let req = authed(http.ClientRequest.get(api_url(cfg, "/boards/$board_id")), cfg)?
+    let body: BoardBody = send(req)?
+    body.board
+}
+
+/// GET /api/v1/boards/{id}/my-cards?member=...&view=todo|today|overdue
+pub fn my_cards(cfg: Config, board_id: str, member: str, view: str) -> Vec<Card> needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let encoded: str = ""
+    std.url.encode_component(mut encoded, member)
+    let path = "/boards/$board_id/my-cards?member=$encoded&view=$view"
+    let req = authed(http.ClientRequest.get(api_url(cfg, path)), cfg)?
+    let body: CardsBody = send(req)?
+    body.cards
+}
+
+/// POST /api/v1/lists/{id}/cards: crea una card nella lista.
+pub fn create_card(cfg: Config, list_id: str, title: str) -> Card needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let payload = std.json.encode<CreateCardBody>(CreateCardBody { title: title.clone() })
+    let base = http.ClientRequest.post(api_url(cfg, "/lists/$list_id/cards")).with_json_body(payload)
+    let req = authed(base, cfg)?
+    let body: CardBody = send(req)?
+    body.card
+}
+
+/// PATCH /api/v1/cards/{id}: segna la card come fatta o da fare.
+pub fn set_card_done(cfg: Config, card_id: str, done: bool) -> () needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let payload = std.json.encode<SetDoneBody>(SetDoneBody { done })
+    let base = http.ClientRequest.patch(api_url(cfg, "/cards/$card_id")).with_json_body(payload)
+    let req = authed(base, cfg)?
+    let _body: CardBody = send(req)?
+}
+
+/// POST /api/v1/cards/{id}/move: sposta la card in un'altra lista.
+pub fn move_card(cfg: Config, card_id: str, list_id: str) -> () needs { http.Client } fails { ApiError } {
+    if !cfg.is_complete() { fail ApiError.MissingConfig }
+    let payload = std.json.encode<MoveCardBody>(MoveCardBody { list_id: list_id.clone() })
+    let base = http.ClientRequest.post(api_url(cfg, "/cards/$card_id/move")).with_json_body(payload)
+    let req = authed(base, cfg)?
+    let _body: CardBody = send(req)?
+}

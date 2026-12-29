@@ -1,0 +1,71 @@
+/// Impostazioni dell'app: indirizzo del server NOKK, chiave API e nome del membro.
+/// Il file JSON sta accanto all'eseguibile (stile `dock.json`).
+namespace nokkdesk
+
+pub const DEFAULT_URL: str = "http://127.0.0.1:8765"
+pub const CONFIG_FILE_NAME: str = "nokk-bacheche.json"
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Config {
+    pub url: str = "http://127.0.0.1:8765"
+    pub api_key: str = ""
+    pub member: str = ""
+}
+
+/// Toglie le barre finali da `url` (per esempio `http://host:8765/` -> `http://host:8765`).
+pub fn without_trailing_slashes(url: str) -> str {
+    let b: [u8] = url
+    let end = loop (e: u64 = b.len()) {
+        if e > 0u64 && b[e - 1u64] == 47u8 { continue(e - 1u64) }
+        break e
+    }
+    if end == 0u64 { return "" }
+    std.text.from_utf8_slice(b[0u64..end]) catch { _ => return url.clone() }
+}
+
+/// Normalizza i campi: niente spazi esterni, URL predefinito se vuoto, niente barra finale.
+pub fn Config.cleaned(c: Config) -> Config {
+    let url = without_trailing_slashes(c.url.trim())
+    let final_url = if url.is_empty() { DEFAULT_URL.clone() } else { url }
+    Config {
+        url: final_url
+        api_key: c.api_key.trim().clone()
+        member: c.member.trim().clone()
+    }
+}
+
+/// True quando ci sono indirizzo e chiave API per parlare con il server.
+pub fn Config.is_complete(c: Config) -> bool {
+    !c.url.trim().is_empty() && !c.api_key.trim().is_empty()
+}
+
+/// Percorso del file di configurazione dato il nome con cui è stato avviato il programma.
+/// Se non c'è una cartella (per esempio `nokk-bacheche.exe`), usa la cartella corrente.
+pub fn config_path_for(argv0: str) -> str {
+    let dir: str = try { std.path.parent(argv0)? } catch { _ => "" }
+    if dir.is_empty() { return CONFIG_FILE_NAME.clone() }
+    std.path.join(dir, CONFIG_FILE_NAME)
+}
+
+/// Percorso del file di configurazione accanto all'eseguibile in esecuzione.
+pub fn default_path() -> str needs { std.sys.Env } {
+    let .Some(raw) = std.os.argv0_bytes() else { return CONFIG_FILE_NAME.clone() }
+    let argv0: str = raw.to_str() catch { _ => return CONFIG_FILE_NAME.clone() }
+    config_path_for(argv0)
+}
+
+/// Legge il file; se manca o non è valido, restituisce le impostazioni predefinite.
+pub fn load(path: str) -> Config needs { std.sys.Fs } {
+    let text: str = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+    if text.trim().is_empty() { return Config {} }
+    let parsed = try std.json.decode<Config>(text)
+    match parsed {
+        .Ok(c) => c.cleaned()
+        .Err(_) => Config {}
+    }
+}
+
+/// Scrive il file JSON (compatto, con i tre campi url, api_key, member).
+pub fn save(path: str, c: Config) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, std.json.encode(c))?
+}

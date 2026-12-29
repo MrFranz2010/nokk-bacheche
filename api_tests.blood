@@ -1,0 +1,182 @@
+namespace nokkdesk
+
+priv fn t_cfg() -> Config {
+    Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "Franz" }
+}
+
+priv fn error_of<T>(r: Result<T, ApiError>) -> ApiError {
+    match r {
+        .Err(e) => e.clone()
+        .Ok(_) => ApiError.BadResponse { detail: "nessun errore" }
+    }
+}
+
+priv const BOARDS_JSON: str = r#"{"boards":[{"id":"b1","name":"Casa","creator":"Franz"},{"id":"b2","name":"Lavoro"}]}"#
+
+priv const BOARD_JSON: str = r##"{"board":{"id":"b1","name":"Casa","creator":"Franz","invite_code":"x","members":[{"id":"m1","name":"Franz","role":"admin"}],"lists":[{"id":"l2","name":"Fatte","position":1,"board_id":"b1"},{"id":"l1","name":"Da fare","position":0,"board_id":"b1"}],"cards":[{"id":"c1","list_id":"l1","title":"Comprare il pane","description":"","position":0,"label":null,"color":null,"due":null,"assignee":"Franz","done":false,"checklist":[],"comments":[],"attachments":[]},{"id":"c2","list_id":"l1","title":"Latte","description":"","position":1,"label":"Spesa","color":"#7c5cff","due":"2026-12-29","assignee":null,"done":true,"checklist":[],"comments":[],"attachments":[]}]}}"##
+
+priv const CARD_JSON: str = r#"{"message":"ok","card":{"id":"c9","list_id":"l1","title":"Nuova","description":"","position":2,"label":null,"color":null,"due":null,"assignee":null,"done":false}}"#
+
+test "list_boards calls /api/v1/boards with the API key" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/boards", 200, BOARDS_JSON)
+        let boards = list_boards(t_cfg())?
+        assert boards.len() == 2u64
+        assert boards[0u64].id == "b1"
+        assert boards[0u64].name == "Casa"
+        assert boards[1u64].creator == ""
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1u64
+        assert seen[0u64].url == "http://127.0.0.1:8765/api/v1/boards"
+        assert seen[0u64].method == http.Method.Get
+        assert seen[0u64].headers.get("X-API-Key") == Option<str>.Some("nokk_test")
+    }
+}
+
+test "get_board reads lists, cards and null fields" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/boards/b1", 200, BOARD_JSON)
+        let board = get_board(t_cfg(), "b1")?
+        assert board.name == "Casa"
+        assert board.lists.len() == 2u64
+        assert board.cards.len() == 2u64
+        assert board.members.len() == 1u64
+        assert board.members[0u64].role == "admin"
+        let first = board.cards[0u64]
+        assert first.title == "Comprare il pane"
+        assert first.done == false
+        assert first.label == .None
+        assert first.assignee == .Some("Franz")
+        let second = board.cards[1u64]
+        assert second.done == true
+        assert second.label == .Some("Spesa")
+        assert second.due == .Some("2026-12-29")
+    }
+}
+
+test "create_card posts the title to the list" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v1/lists/l1/cards", 200, CARD_JSON)
+        let card = create_card(t_cfg(), "l1", "Nuova")?
+        assert card.id == "c9"
+        assert card.title == "Nuova"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1u64
+        assert seen[0u64].method == http.Method.Post
+        assert seen[0u64].url == "http://127.0.0.1:8765/api/v1/lists/l1/cards"
+        assert seen[0u64].body == http.ClientBody.Json { data: "{\"title\":\"Nuova\"}" }
+    }
+}
+
+test "set_card_done patches the card" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_patch("/api/v1/cards/c1", 200, CARD_JSON)
+        set_card_done(t_cfg(), "c1", true)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1u64
+        assert seen[0u64].method == http.Method.Patch
+        assert seen[0u64].url == "http://127.0.0.1:8765/api/v1/cards/c1"
+        assert seen[0u64].body == http.ClientBody.Json { data: "{\"done\":true}" }
+    }
+}
+
+test "move_card posts the destination list" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v1/cards/c1/move", 200, CARD_JSON)
+        move_card(t_cfg(), "c1", "l2")?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1u64
+        assert seen[0u64].url == "http://127.0.0.1:8765/api/v1/cards/c1/move"
+        assert seen[0u64].body == http.ClientBody.Json { data: "{\"list_id\":\"l2\"}" }
+    }
+}
+
+test "my_cards encodes the member name in the query and parses list_name" {
+    provide { http.Client.Stub(.empty()) } {
+        let target = "/api/v1/boards/b1/my-cards?member=Franz%20Rossi&view=today"
+        http.ClientStubCtrl.on(http.Method.Get, .Target { target: target.clone() }, 200, r#"{"cards":[{"id":"c2","list_id":"l1","title":"Latte","description":"","position":1,"label":null,"color":null,"due":"2026-12-29","assignee":"Franz Rossi","done":false,"list_name":"Da fare"}],"view":"today","member":"Franz Rossi"}"#)
+        let cards = my_cards(t_cfg(), "b1", "Franz Rossi", "today")?
+        assert cards.len() == 1u64
+        assert cards[0u64].list_name == .Some("Da fare")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0u64].url == "http://127.0.0.1:8765/api/v1/boards/b1/my-cards?member=Franz%20Rossi&view=today"
+    }
+}
+
+test "an invalid API key is refused before any request" {
+    provide { http.Client.Stub(.empty()) } {
+        let cfg = Config { url: "http://127.0.0.1:8765", api_key: "nokk_riga\nnuova", member: "" }
+        let e = error_of(try list_boards(cfg))
+        assert e is ApiError.InvalidKey
+        assert http.ClientStubCtrl.requests().len() == 0u64
+    }
+}
+
+test "a missing configuration fails with MissingConfig" {
+    provide { http.Client.Stub(.empty()) } {
+        let e = error_of(try list_boards(Config {}))
+        assert e is ApiError.MissingConfig
+        assert e.message().contains("impostazioni")
+        assert http.ClientStubCtrl.requests().len() == 0u64
+    }
+}
+
+test "HTTP 401 and 404 become Unauthorized and NotFound" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/boards", 401, r#"{"error":"Accesso non autorizzato."}"#)
+        let e1 = error_of(try list_boards(t_cfg()))
+        assert e1 is ApiError.Unauthorized
+        assert e1.message().contains("Chiave API")
+
+        http.ClientStubCtrl.on_get("/api/v1/boards/b9", 404, r#"{"error":"Bacheca non trovata."}"#)
+        let e2 = error_of(try get_board(t_cfg(), "b9"))
+        assert e2 is ApiError.NotFound
+        assert e2.message().contains("non trovato")
+    }
+}
+
+test "a server error keeps the message from the server" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v1/lists/l1/cards", 400, r#"{"error":"Titolo card obbligatorio."}"#)
+        let e = error_of(try create_card(t_cfg(), "l1", "x"))
+        assert e is ApiError.Server { status: 400u16, message: "Titolo card obbligatorio." }
+        assert e.message().contains("400")
+        assert e.message().contains("Titolo card obbligatorio.")
+    }
+}
+
+test "a server error without a JSON body still reports the status code" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/boards", 500, "errore interno")
+        let e = error_of(try list_boards(t_cfg()))
+        assert e is ApiError.Server { status: 500u16, message: "codice HTTP 500" }
+    }
+}
+
+test "a 200 reply that is not valid JSON is a BadResponse" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/boards", 200, "non json")
+        let e = error_of(try list_boards(t_cfg()))
+        assert e is ApiError.BadResponse { .. }
+        assert e.message().contains("non valida")
+    }
+}
+
+test "a 200 reply missing a required field is a BadResponse" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/boards", 200, r#"{"boards":[{"name":"senza id"}]}"#)
+        let e = error_of(try list_boards(t_cfg()))
+        assert e is ApiError.BadResponse { .. }
+    }
+}
+
+test "a connection failure becomes Unreachable" {
+    let stub_cfg = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Err {
+        kind: http.RequestError.Connect { detail: "connessione rifiutata" },
+    })
+    provide { http.Client.Stub(move stub_cfg) } {
+        let e = error_of(try list_boards(t_cfg()))
+        assert e is ApiError.Unreachable { .. }
+        assert e.message().contains("non raggiungibile")
+    }
+}

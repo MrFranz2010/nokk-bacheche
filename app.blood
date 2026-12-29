@@ -1,0 +1,798 @@
+/// Stato, disegno e logica dell'app "NOKK Bacheche" (tema NOKK: scuro, piatto, raggio 0).
+namespace nokkdesk
+
+@derive(Eq, Show, Copy)
+pub enum Screen { Boards, MyCards }
+
+/// Tutto lo stato dell'unica finestra.
+pub struct AppState {
+    config: Config
+    screen: Screen
+    boards: Vec<BoardSummary>
+    board_id: str
+    board_name: str
+    lists: Vec<BoardList>
+    cards: Vec<Card>
+    my_todo: Vec<Card>
+    my_today: Vec<Card>
+    my_overdue: Vec<Card>
+    my_member: str
+    selected_card: str
+    drafts: Map<str, str>
+    settings_open: bool
+    settings_url: str
+    settings_key: str
+    settings_member: str
+    settings_error: str
+    status: str
+    status_error: bool
+}
+
+/// Messaggi della finestra.
+pub enum Msg {
+    Refresh
+    ShowBoards
+    ShowMyCards
+    OpenBoard(str)
+    ToggleCard(str)
+    SelectCard(str)
+    MoveCard { card_id: str, list_id: str }
+    SetDraft { list_id: str, text: str }
+    AddCard(str)
+    OpenSettings
+    CloseSettings
+    SettingsUrl(str)
+    SettingsKey(str)
+    SettingsMember(str)
+    SaveSettings
+}
+
+pub fn new_state(move cfg: Config) -> AppState {
+    AppState {
+        config: cfg
+        screen: Screen.Boards
+        boards: Vec.new<BoardSummary>()
+        board_id: ""
+        board_name: ""
+        lists: Vec.new<BoardList>()
+        cards: Vec.new<Card>()
+        my_todo: Vec.new<Card>()
+        my_today: Vec.new<Card>()
+        my_overdue: Vec.new<Card>()
+        my_member: ""
+        selected_card: ""
+        drafts: Map.new<str, str>()
+        settings_open: false
+        settings_url: ""
+        settings_key: ""
+        settings_member: ""
+        settings_error: ""
+        status: ""
+        status_error: false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Palette NOKK (stessi valori di web/boards/style.css)
+// ---------------------------------------------------------------------------
+
+pub fn col_bg() -> ui.Color { ui.Color.from_rgb(0x0b0d17u32, 1.0) }
+pub fn col_panel() -> ui.Color { ui.Color.from_rgb(0x111326u32, 1.0) }
+pub fn col_panel_forte() -> ui.Color { ui.Color.from_rgb(0x14172eu32, 1.0) }
+pub fn col_bar() -> ui.Color { ui.Color.from_rgb(0x191c35u32, 1.0) }
+pub fn col_bar_active() -> ui.Color { ui.Color.from_rgb(0x212544u32, 1.0) }
+pub fn col_border() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 0.10) }
+pub fn col_border_forte() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 0.20) }
+pub fn col_text() -> ui.Color { ui.Color.from_rgb(0xeef0ffu32, 1.0) }
+pub fn col_text2() -> ui.Color { ui.Color.from_rgb(0xa6abc9u32, 1.0) }
+pub fn col_accent() -> ui.Color { ui.Color.from_rgb(0x7c5cffu32, 1.0) }
+pub fn col_accent_hover() -> ui.Color { ui.Color.mix_srgb(col_accent(), col_text(), 0.38) }
+pub fn col_accent_text() -> ui.Color { ui.Color.mix_srgb(col_accent(), col_text(), 0.28) }
+pub fn col_danger() -> ui.Color { ui.Color.from_rgb(0xff5c7au32, 1.0) }
+pub fn col_white() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.0) }
+
+fn st_text(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+}
+
+fn st_nav(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
+    if active {
+        v.style(ui.Style {
+            bg: .Some(col_bar_active())
+            hover_bg: .Some(col_bar_active())
+            pressed_bg: .Some(col_bar_active())
+            border_w: 1.0
+            border: .Some(col_accent())
+            color: .Some(col_accent_text())
+            pad: ui.Insets.xy(10.0, 6.0)
+            radius: 0.0
+            corners: .Sharp
+            font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(col_bar())
+            hover_bg: .Some(col_bar_active())
+            pressed_bg: .Some(col_bar_active())
+            border_w: 1.0
+            border: .Some(col_border())
+            color: .Some(col_text())
+            pad: ui.Insets.xy(10.0, 6.0)
+            radius: 0.0
+            corners: .Sharp
+            font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        })
+    }
+}
+
+fn st_primary(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(col_accent())
+        hover_bg: .Some(col_accent_hover())
+        pressed_bg: .Some(col_accent_hover())
+        border_w: 1.0
+        border: .Some(col_accent())
+        color: .Some(col_white())
+        pad: ui.Insets.xy(14.0, 7.0)
+        radius: 0.0
+        corners: .Sharp
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    })
+}
+
+fn st_secondary(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(col_bar_active())
+        pressed_bg: .Some(col_bar_active())
+        border_w: 1.0
+        border: .Some(col_border())
+        color: .Some(col_text())
+        pad: ui.Insets.xy(14.0, 7.0)
+        radius: 0.0
+        corners: .Sharp
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Disegno
+// ---------------------------------------------------------------------------
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style {
+        bg: .Some(col_bg())
+        color: .Some(col_text())
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+    })
+    v.stack("root", ui.Box { style: root, w: .Fill, h: .Fill }, |mut v| {
+        v.col("main", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            topbar(s, mut v)
+            v.row("workspace", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+                sidebar(s, mut v)
+                let content_st = v.style(ui.Style { bg: .Some(col_bg()), pad: ui.Insets.all(12.0) })
+                v.col("content", ui.Box { style: content_st, w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+                    if s.screen is .Boards {
+                        board_screen(s, mut v)
+                    } else {
+                        my_screen(s, mut v)
+                    }
+                })
+            })
+            statusbar(s, mut v)
+        })
+        if s.settings_open {
+            settings_layer(s, mut v)
+        }
+    })
+}
+
+fn topbar(s: AppState, mut v: ui.View<Msg>) {
+    let bar_st = v.style(ui.Style { bg: .Some(col_bar()), pad: ui.Insets.xy(14.0, 8.0) })
+    v.row("topbar", ui.Box { style: bar_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+        let logo_st = st_text(mut v, 15.0, ui.FACE_BOLD, col_accent_text())
+        v.text("logo", "NOKK", logo_st)
+        let sep_st = st_text(mut v, 14.0, ui.FACE_REGULAR, col_text2())
+        v.text("sep", "/", sep_st)
+        let title_st = st_text(mut v, 14.0, ui.FACE_SEMIBOLD, col_text())
+        if s.screen is .Boards {
+            v.text("section", "Bacheche", title_st)
+        } else {
+            v.text("section", "Le mie card", title_st)
+        }
+        v.space()
+        v.button_box("nav-boards", "Bacheche", .Hug, .Hug, st_nav(mut v, s.screen is .Boards), Msg.ShowBoards)
+        v.button_box("nav-my", "Le mie card", .Hug, .Hug, st_nav(mut v, s.screen is .MyCards), Msg.ShowMyCards)
+        v.button_box("nav-refresh", "Aggiorna", .Hug, .Hug, st_nav(mut v, false), Msg.Refresh)
+        v.button_box("nav-settings", "Impostazioni", .Hug, .Hug, st_nav(mut v, false), Msg.OpenSettings)
+    })
+}
+
+fn sidebar(s: AppState, mut v: ui.View<Msg>) {
+    let sb_st = v.style(ui.Style {
+        bg: .Some(col_panel())
+        border_w: 1.0
+        border: .Some(col_border())
+        pad: ui.Insets.all(10.0)
+    })
+    v.col("sidebar", ui.Box { style: sb_st, w: .Fixed { pt: 220.0 }, h: .Fill, gap: 6.0 }, |mut v| {
+        let head_st = st_text(mut v, 11.0, ui.FACE_BOLD, col_text2())
+        v.text("sb-title", "BACHECHE", head_st)
+        if s.boards.is_empty() {
+            let empty_st = st_text(mut v, 12.0, ui.FACE_REGULAR, col_text2())
+            v.text("sb-empty", "Nessuna bacheca caricata.", empty_st)
+        }
+        for b in s.boards {
+            let active = b.id == s.board_id
+            let item_st = v.style(ui.Style {
+                bg: .Some(if active { col_bar_active() } else { col_panel() })
+                hover_bg: .Some(col_bar_active())
+                pressed_bg: .Some(col_bar_active())
+                border_w: 1.0
+                border: .Some(if active { col_accent() } else { col_border() })
+                color: .Some(if active { col_accent_text() } else { col_text() })
+                pad: ui.Insets.xy(8.0, 7.0)
+                radius: 0.0
+                corners: .Sharp
+                font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+            })
+            v.button_box("board-${b.id}", short(b.name, 26u64), .Fill, .Hug, item_st, Msg.OpenBoard(b.id.clone()))
+        }
+        v.space()
+        let foot_st = st_text(mut v, 11.0, ui.FACE_REGULAR, col_text2())
+        v.text("sb-foot", "Le card sono lette e scritte sul server NOKK.", foot_st)
+    })
+}
+
+fn empty_hint(mut v: ui.View<Msg>, title: str, detail: str) {
+    let box_st = v.style(ui.Style { bg: .Some(col_panel()), border_w: 1.0, border: .Some(col_border()), pad: ui.Insets.all(18.0) })
+    v.col("hint", ui.Box { style: box_st, w: .Fill, gap: 6.0 }, |mut v| {
+        let t_st = st_text(mut v, 16.0, ui.FACE_SEMIBOLD, col_text())
+        v.text("hint-title", title, t_st)
+        let d_st = st_text(mut v, 13.0, ui.FACE_REGULAR, col_text2())
+        v.text("hint-detail", detail, d_st)
+    })
+}
+
+fn board_screen(s: AppState, mut v: ui.View<Msg>) {
+    if s.board_id.is_empty() {
+        empty_hint(mut v, "Nessuna bacheca selezionata", "Scegli una bacheca dall'elenco a sinistra oppure premi Aggiorna in alto.")
+        return
+    }
+    let head_st = v.style(ui.Style { pad: ui.Insets.xy(2.0, 0.0) })
+    v.row("board-head", ui.Box { style: head_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+        let name_st = st_text(mut v, 18.0, ui.FACE_SEMIBOLD, col_text())
+        v.text("board-name", short(s.board_name, 60u64), name_st)
+        v.space()
+        let cnt_st = st_text(mut v, 12.0, ui.FACE_REGULAR, col_text2())
+        v.text("board-count", "${s.lists.len()} liste · ${s.cards.len()} card", cnt_st)
+    })
+    if s.lists.is_empty() {
+        empty_hint(mut v, "Bacheca senza liste", "Questa bacheca non ha liste. Creane una dall'interfaccia web di NOKK, poi premi Aggiorna.")
+        return
+    }
+    v.row("columns", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+        for i in 0..s.lists.len() {
+            column_view(s, i, mut v)
+        }
+    })
+}
+
+fn column_view(s: AppState, ix: u64, mut v: ui.View<Msg>) {
+    let list = s.lists[ix]
+    let cards = cards_in_list(s.cards, list.id)
+    let col_st = v.style(ui.Style {
+        bg: .Some(col_panel())
+        border_w: 1.0
+        border: .Some(col_border())
+        pad: ui.Insets.all(8.0)
+    })
+    v.col_ix(ix, ui.Box { style: col_st, w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+        v.row("head", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            let name_st = st_text(mut v, 14.0, ui.FACE_SEMIBOLD, col_text())
+            v.text("name", short(list.name, 28u64), name_st)
+            v.space()
+            let cnt_st = st_text(mut v, 12.0, ui.FACE_REGULAR, col_text2())
+            v.text("count", "${cards.len()}", cnt_st)
+        })
+        v.scroll("cards", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }, |mut v| {
+            if cards.is_empty() {
+                let empty_st = st_text(mut v, 12.0, ui.FACE_REGULAR, col_text2())
+                v.text("empty", "Nessuna card in questa lista.", empty_st)
+            }
+            for c in cards {
+                let selected = s.selected_card == c.id
+                card_row(mut v, c, selected, false, true, s.lists)
+            }
+        })
+        v.row("add", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            let field_st = v.style(ui.Style {
+                bg: .Some(col_panel_forte())
+                border_w: 1.0
+                border: .Some(col_border())
+                pad: ui.Insets.xy(8.0, 5.0)
+                radius: 0.0
+                corners: .Sharp
+                color: .Some(col_text())
+                font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+            })
+            let draft: str = s.drafts.lookup(list.id) ?? ""
+            let list_for_field: str = list.id.clone()
+            v.field("draft", "Titolo nuova card", draft, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: field_st }, |move text| Msg.SetDraft { list_id: list_for_field.clone(), text: move text })
+            let add_st = st_nav(mut v, false)
+            v.button_box("add-btn", "Aggiungi", .Hug, .Fixed { pt: 30.0 }, add_st, Msg.AddCard(list.id.clone()))
+        })
+    })
+}
+
+priv fn card_row(mut v: ui.View<Msg>, c: Card, selected: bool, show_list: bool, show_move: bool, lists: Vec<BoardList>) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(col_panel_forte())
+        border_w: 1.0
+        border: .Some(if selected { col_accent() } else { col_border() })
+        pad: ui.Insets.xy(8.0, 7.0)
+        radius: 0.0
+        corners: .Sharp
+    })
+    v.col("card-${c.id}", ui.Box { style: card_st, w: .Fill, gap: 5.0 }, |mut v| {
+        v.row("top", ui.Box { w: .Fill, gap: 7.0, align: .Start }, |mut v| {
+            let done_st = v.style(ui.Style {
+                bg: .Some(if c.done { col_accent() } else { ui.Color.clear() })
+                hover_bg: .Some(if c.done { col_accent_hover() } else { col_bar_active() })
+                pressed_bg: .Some(if c.done { col_accent_hover() } else { col_bar_active() })
+                border_w: 1.0
+                border: .Some(if c.done { col_accent() } else { col_border_forte() })
+                color: .Some(if c.done { col_white() } else { col_text2() })
+                pad: ui.Insets.xy(6.0, 3.0)
+                radius: 0.0
+                corners: .Sharp
+                font: ui.Font.sized(10.5, ui.FACE_BOLD)
+            })
+            if c.done {
+                v.button_box("done", "FATTA", .Hug, .Hug, done_st, Msg.ToggleCard(c.id.clone()))
+            } else {
+                v.button_box("done", "DA FARE", .Hug, .Hug, done_st, Msg.ToggleCard(c.id.clone()))
+            }
+            v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                let title_st = st_text(mut v, 13.0, ui.FACE_SEMIBOLD, if c.done { col_text2() } else { col_text() })
+                v.text_box("title", short(c.title, 70u64), .Fill, .Hug, title_st)
+                let meta = meta_line(c, show_list)
+                if !meta.is_empty() {
+                    let meta_st = st_text(mut v, 11.0, ui.FACE_REGULAR, col_text2())
+                    v.text_box("meta", short(meta, 80u64), .Fill, .Hug, meta_st)
+                }
+            })
+            if show_move {
+                let sel_st = v.style(ui.Style {
+                    bg: .Some(if selected { col_bar_active() } else { ui.Color.clear() })
+                    hover_bg: .Some(col_bar_active())
+                    pressed_bg: .Some(col_bar_active())
+                    border_w: 1.0
+                    border: .Some(if selected { col_accent() } else { col_border() })
+                    color: .Some(if selected { col_accent_text() } else { col_text2() })
+                    pad: ui.Insets.xy(6.0, 3.0)
+                    radius: 0.0
+                    corners: .Sharp
+                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                })
+                if selected {
+                    v.button_box("move-toggle", "Chiudi", .Hug, .Hug, sel_st, Msg.SelectCard(c.id.clone()))
+                } else {
+                    v.button_box("move-toggle", "Sposta", .Hug, .Hug, sel_st, Msg.SelectCard(c.id.clone()))
+                }
+            }
+        })
+        if show_move && selected {
+            let targets = other_lists(lists, c.list_id)
+            v.col("targets", ui.Box { w: .Fill, gap: 4.0 }, |mut v| {
+                let lbl_st = st_text(mut v, 11.0, ui.FACE_REGULAR, col_text2())
+                if targets.is_empty() {
+                    v.text("none", "Nessun'altra lista.", lbl_st)
+                } else {
+                    v.text("lbl", "Sposta in:", lbl_st)
+                }
+                for t in targets {
+                    let mv_st = v.style(ui.Style {
+                        bg: .Some(col_bar())
+                        hover_bg: .Some(col_bar_active())
+                        pressed_bg: .Some(col_bar_active())
+                        border_w: 1.0
+                        border: .Some(col_border())
+                        color: .Some(col_text())
+                        pad: ui.Insets.xy(8.0, 4.0)
+                        radius: 0.0
+                        corners: .Sharp
+                        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+                    })
+                    v.button_box("to-${t.id}", "→ ${short(t.name, 22u64)}", .Fill, .Hug, mv_st, Msg.MoveCard { card_id: c.id.clone(), list_id: t.id.clone() })
+                }
+            })
+        }
+    })
+}
+
+fn my_screen(s: AppState, mut v: ui.View<Msg>) {
+    if s.board_id.is_empty() {
+        empty_hint(mut v, "Le mie card", "Scegli una bacheca dall'elenco a sinistra: qui vedi le card assegnate a te, divise tra Da fare, Oggi e In ritardo.")
+        return
+    }
+    let member = if s.config.member.is_empty() { s.my_member.clone() } else { s.config.member.clone() }
+    let head_st = v.style(ui.Style { pad: ui.Insets.xy(2.0, 0.0) })
+    v.row("my-head", ui.Box { style: head_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+        let name_st = st_text(mut v, 18.0, ui.FACE_SEMIBOLD, col_text())
+        v.text("my-name", "Le mie card · $member", name_st)
+        v.space()
+        let cnt_st = st_text(mut v, 12.0, ui.FACE_REGULAR, col_text2())
+        v.text("my-board", "Bacheca: ${short(s.board_name, 40u64)}", cnt_st)
+    })
+    v.row("my-columns", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+        my_column(s, 0u64, "todo", view_title("todo"), s.my_todo, mut v)
+        my_column(s, 1u64, "today", view_title("today"), s.my_today, mut v)
+        my_column(s, 2u64, "overdue", view_title("overdue"), s.my_overdue, mut v)
+    })
+}
+
+fn my_column(s: AppState, ix: u64, view: str, title: str, cards: Vec<Card>, mut v: ui.View<Msg>) {
+    let col_st = v.style(ui.Style {
+        bg: .Some(col_panel())
+        border_w: 1.0
+        border: .Some(col_border())
+        pad: ui.Insets.all(8.0)
+    })
+    v.col_ix(ix, ui.Box { style: col_st, w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+        v.row("head", ui.Box { w: .Fill, gap: 6.0, align: .Center }, |mut v| {
+            let title_color = if view == "overdue" { col_danger() } else { col_text() }
+            let name_st = st_text(mut v, 14.0, ui.FACE_SEMIBOLD, title_color)
+            v.text("name", title, name_st)
+            v.space()
+            let cnt_st = st_text(mut v, 12.0, ui.FACE_REGULAR, col_text2())
+            v.text("count", "${cards.len()}", cnt_st)
+        })
+        v.scroll("cards", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }, |mut v| {
+            if cards.is_empty() {
+                let empty_st = st_text(mut v, 12.0, ui.FACE_REGULAR, col_text2())
+                v.text("empty", "Nessuna card.", empty_st)
+            }
+            for c in cards {
+                let selected = s.selected_card == c.id
+                card_row(mut v, c, selected, true, false, s.lists)
+            }
+        })
+    })
+}
+
+fn statusbar(s: AppState, mut v: ui.View<Msg>) {
+    let st_st = v.style(ui.Style {
+        bg: .Some(col_bar())
+        border_w: 1.0
+        border: .Some(col_border())
+        pad: ui.Insets.xy(12.0, 5.0)
+    })
+    v.row("statusbar", ui.Box { style: st_st, w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+        let color = if s.status_error { col_danger() } else { col_text2() }
+        let txt_st = st_text(mut v, 12.0, ui.FACE_REGULAR, color)
+        if s.status.is_empty() {
+            v.text("status", "Pronto.", txt_st)
+        } else {
+            v.text("status", s.status, txt_st)
+        }
+        v.space()
+        let srv_st = st_text(mut v, 11.5, ui.FACE_REGULAR, col_text2())
+        v.text("srv", "Server: ${s.config.url}", srv_st)
+    })
+}
+
+priv fn settings_field(mut v: ui.View<Msg>, key: str, label: str, hint: str, value: str, send: |move str| -> Msg) {
+    let label_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, col_text2())
+    v.text("lbl-$key", label, label_st)
+    let field_st = v.style(ui.Style {
+        bg: .Some(col_panel_forte())
+        border_w: 1.0
+        border: .Some(col_border())
+        pad: ui.Insets.xy(8.0, 6.0)
+        radius: 0.0
+        corners: .Sharp
+        color: .Some(col_text())
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    v.field(key, hint, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: field_st }, send)
+}
+
+fn settings_layer(s: AppState, mut v: ui.View<Msg>) {
+    let layer_st = v.style(ui.Style {
+        overlay: true
+        bg: .Some(ui.Color.from_rgb(0x000000u32, 0.70))
+    })
+    v.col("settings-layer", ui.Box { style: layer_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+        let panel_st = v.style(ui.Style {
+            bg: .Some(col_panel())
+            border_w: 1.0
+            border: .Some(col_accent())
+            pad: ui.Insets.all(18.0)
+            radius: 0.0
+            corners: .Sharp
+        })
+        v.col("settings-panel", ui.Box { style: panel_st, w: .Fixed { pt: 520.0 }, h: .Hug, gap: 8.0 }, |mut v| {
+            let title_st = st_text(mut v, 18.0, ui.FACE_SEMIBOLD, col_text())
+            v.text("title", "Impostazioni", title_st)
+            let hint_st = st_text(mut v, 12.0, ui.FACE_REGULAR, col_text2())
+            v.text("hint", "Indirizzo e chiave si salvano in nokk-bacheche.json accanto all'eseguibile.", hint_st)
+            settings_field(mut v, "url", "Indirizzo del server", "http://127.0.0.1:8765", s.settings_url, |move text| Msg.SettingsUrl(move text))
+            settings_field(mut v, "key", "Chiave API (nokk_...)", "Incolla qui la chiave API di NOKK", s.settings_key, |move text| Msg.SettingsKey(move text))
+            settings_field(mut v, "member", "Il tuo nome nelle bacheche", "Serve per «Le mie card» (es. Franz)", s.settings_member, |move text| Msg.SettingsMember(move text))
+            if !s.settings_error.is_empty() {
+                let err_st = st_text(mut v, 12.0, ui.FACE_MEDIUM, col_danger())
+                v.text("err", s.settings_error, err_st)
+            }
+            v.row("actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                v.space()
+                v.button_box("cancel", "Annulla", .Hug, .Hug, st_secondary(mut v), Msg.CloseSettings)
+                v.button_box("save", "Salva", .Hug, .Hug, st_primary(mut v), Msg.SaveSettings)
+            })
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Azioni e chiamate al server
+// ---------------------------------------------------------------------------
+
+fn set_error(mut s: AppState, move msg: str) {
+    s.status = msg
+    s.status_error = true
+}
+
+fn set_ok(mut s: AppState, move msg: str) {
+    s.status = msg
+    s.status_error = false
+}
+
+fn board_list_name(s: AppState, list_id: str) -> str {
+    for l in s.lists {
+        if l.id == list_id { return l.name.clone() }
+    }
+    ""
+}
+
+fn reload_board(mut s: AppState, board_id: str) -> () needs { http.Client } {
+    let r = try get_board(s.config, board_id)
+    match r {
+        .Ok(b) => {
+            s.board_id = b.id.clone()
+            s.board_name = b.name.clone()
+            s.lists = lists_sorted(b.lists)
+            s.cards = b.cards
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn load_board(mut s: AppState, board_id: str) -> () needs { http.Client } {
+    s.selected_card = ""
+    let r = try get_board(s.config, board_id)
+    match r {
+        .Ok(b) => {
+            s.board_id = b.id.clone()
+            s.board_name = b.name.clone()
+            s.lists = lists_sorted(b.lists)
+            s.cards = b.cards
+            set_ok(mut s, "Bacheca «${s.board_name}» caricata.")
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+fn refresh_my(mut s: AppState) -> () needs { http.Client } {
+    if !s.config.is_complete() {
+        set_error(mut s, "Mancano indirizzo del server o chiave API: aprili in Impostazioni.")
+        return
+    }
+    if s.config.member.is_empty() {
+        s.my_todo.clear()
+        s.my_today.clear()
+        s.my_overdue.clear()
+        set_error(mut s, "Scrivi il tuo nome in Impostazioni per vedere «Le mie card».")
+        return
+    }
+    if s.board_id.is_empty() {
+        set_error(mut s, "Scegli prima una bacheca dall'elenco a sinistra.")
+        return
+    }
+    let bid = s.board_id.clone()
+    let who = s.config.member.clone()
+    let r1 = try my_cards(s.config, bid, who, "todo")
+    match r1 {
+        .Ok(cs) => s.my_todo = cs
+        .Err(e) => { set_error(mut s, e.message()); return }
+    }
+    let r2 = try my_cards(s.config, bid, who, "today")
+    match r2 {
+        .Ok(cs) => s.my_today = cs
+        .Err(e) => { set_error(mut s, e.message()); return }
+    }
+    let r3 = try my_cards(s.config, bid, who, "overdue")
+    match r3 {
+        .Ok(cs) => s.my_overdue = cs
+        .Err(e) => { set_error(mut s, e.message()); return }
+    }
+    s.my_member = s.config.member.clone()
+    set_ok(mut s, "Le mie card aggiornate.")
+}
+
+fn refresh(mut s: AppState) -> () needs { http.Client } {
+    if !s.config.is_complete() {
+        set_error(mut s, "Mancano indirizzo del server o chiave API: aprili in Impostazioni.")
+        return
+    }
+    let r = try list_boards(s.config)
+    match r {
+        .Ok(bs) => {
+            s.boards = bs
+            let found = false
+            for b in s.boards {
+                if b.id == s.board_id { found = true }
+            }
+            if s.board_id.is_empty() {
+                if s.boards.len() > 0u64 {
+                    let first_id = s.boards[0u64].id.clone()
+                    load_board(mut s, first_id)
+                } else {
+                    set_ok(mut s, "Nessuna bacheca sul server. Creane una dall'interfaccia web di NOKK.")
+                }
+            } else if !found {
+                s.board_id = ""
+                s.board_name = ""
+                s.lists.clear()
+                s.cards.clear()
+                if s.boards.len() > 0u64 {
+                    let first_id = s.boards[0u64].id.clone()
+                    load_board(mut s, first_id)
+                } else {
+                    set_error(mut s, "La bacheca selezionata non esiste più. Nessuna bacheca disponibile.")
+                }
+            } else {
+                let bid = s.board_id.clone()
+                load_board(mut s, bid)
+            }
+            if s.screen is .MyCards {
+                refresh_my(mut s)
+            }
+        }
+        .Err(e) => set_error(mut s, e.message())
+    }
+}
+
+/// Avvia lo stato: legge il file di configurazione e, se c'è la chiave, carica le bacheche.
+pub fn start() -> AppState needs { std.sys.Env, std.sys.Fs, http.Client } {
+    let path = default_path()
+    let cfg = load(path)
+    let s = new_state(move cfg)
+    if !s.config.is_complete() {
+        s.settings_open = true
+        s.settings_url = s.config.url.clone()
+        s.settings_key = s.config.api_key.clone()
+        s.settings_member = s.config.member.clone()
+        set_error(mut s, "Benvenuto in NOKK Bacheche. Inserisci indirizzo e chiave API, poi premi Salva.")
+    } else {
+        refresh(mut s)
+    }
+    s
+}
+
+/// Gestisce i messaggi della finestra. Le chiamate HTTP sono sincrone: se falliscono,
+/// l'app resta aperta e mostra il messaggio nella barra di stato.
+pub fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () needs { http.Client, std.sys.Fs, std.sys.Env } {
+    match move msg {
+        Msg.Refresh => refresh(mut s)
+        Msg.ShowBoards => {
+            s.screen = Screen.Boards
+            s.selected_card = ""
+        }
+        Msg.ShowMyCards => {
+            s.screen = Screen.MyCards
+            s.selected_card = ""
+            refresh_my(mut s)
+        }
+        Msg.OpenBoard(id) => {
+            s.screen = Screen.Boards
+            load_board(mut s, id)
+        }
+        Msg.SelectCard(id) => {
+            if s.selected_card == id {
+                s.selected_card = ""
+            } else {
+                s.selected_card = move id
+            }
+        }
+        Msg.ToggleCard(id) => {
+            let .Some(done) = done_of(s, id) else {
+                set_error(mut s, "Card non trovata nella bacheca caricata. Premi Aggiorna.")
+                return
+            }
+            let r = try set_card_done(s.config, id, !done)
+            match r {
+                .Ok(_) => {
+                    let bid = s.board_id.clone()
+                    reload_board(mut s, bid)
+                    if s.screen is .MyCards {
+                        refresh_my(mut s)
+                    } else {
+                        set_ok(mut s, "Card aggiornata.")
+                    }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        Msg.MoveCard { card_id, list_id } => {
+            let target = board_list_name(s, list_id)
+            let r = try move_card(s.config, card_id, list_id)
+            match r {
+                .Ok(_) => {
+                    s.selected_card = ""
+                    let bid = s.board_id.clone()
+                    reload_board(mut s, bid)
+                    if s.screen is .MyCards {
+                        refresh_my(mut s)
+                    } else if target.is_empty() {
+                        set_ok(mut s, "Card spostata.")
+                    } else {
+                        set_ok(mut s, "Card spostata in «$target».")
+                    }
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        Msg.SetDraft { list_id, text } => {
+            s.drafts.insert(move list_id, move text)
+        }
+        Msg.AddCard(list_id) => {
+            let draft: str = s.drafts.lookup(list_id) ?? ""
+            let title = draft.trim()
+            if title.is_empty() {
+                set_error(mut s, "Scrivi il titolo della card prima di aggiungerla.")
+                return
+            }
+            let r = try create_card(s.config, list_id, title)
+            match r {
+                .Ok(_) => {
+                    s.drafts.insert(list_id.clone(), "")
+                    let bid = s.board_id.clone()
+                    reload_board(mut s, bid)
+                    set_ok(mut s, "Card «${short(title, 40u64)}» aggiunta.")
+                }
+                .Err(e) => set_error(mut s, e.message())
+            }
+        }
+        Msg.OpenSettings => {
+            s.settings_open = true
+            s.settings_url = s.config.url.clone()
+            s.settings_key = s.config.api_key.clone()
+            s.settings_member = s.config.member.clone()
+            s.settings_error = ""
+        }
+        Msg.CloseSettings => {
+            s.settings_open = false
+            s.settings_error = ""
+        }
+        Msg.SettingsUrl(text) => { s.settings_url = move text }
+        Msg.SettingsKey(text) => { s.settings_key = move text }
+        Msg.SettingsMember(text) => { s.settings_member = move text }
+        Msg.SaveSettings => {
+            let draft_cfg = Config { url: s.settings_url.trim().clone(), api_key: s.settings_key.trim().clone(), member: s.settings_member.trim().clone() }
+            let new_cfg = draft_cfg.cleaned()
+            let path = default_path()
+            let saved = try save(path, new_cfg)
+            match saved {
+                .Ok(_) => {
+                    s.config = new_cfg
+                    s.settings_open = false
+                    s.settings_error = ""
+                    refresh(mut s)
+                }
+                .Err(_) => {
+                    s.settings_error = "Non riesco a salvare il file delle impostazioni accanto all'eseguibile."
+                }
+            }
+        }
+    }
+}

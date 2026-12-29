@@ -1,0 +1,67 @@
+namespace nokkdesk
+
+test "without_trailing_slashes removes every final slash" {
+    assert without_trailing_slashes("http://127.0.0.1:8765/") == "http://127.0.0.1:8765"
+    assert without_trailing_slashes("http://127.0.0.1:8765///") == "http://127.0.0.1:8765"
+    assert without_trailing_slashes("http://127.0.0.1:8765") == "http://127.0.0.1:8765"
+    assert without_trailing_slashes("") == ""
+    assert without_trailing_slashes("///") == ""
+}
+
+test "Config.cleaned trims fields and fills the default URL" {
+    let c = Config { url: "  http://127.0.0.1:9999/  ", api_key: "  nokk_abc  ", member: "  Franz " }
+    let cleaned = c.cleaned()
+    assert cleaned.url == "http://127.0.0.1:9999"
+    assert cleaned.api_key == "nokk_abc"
+    assert cleaned.member == "Franz"
+
+    let empty = Config { url: "   ", api_key: "", member: "" }.cleaned()
+    assert empty.url == DEFAULT_URL
+    assert empty.api_key == ""
+}
+
+test "Config.is_complete needs both URL and key" {
+    let empty = Config {}
+    assert !empty.is_complete()
+    let only_key = Config { api_key: "nokk_abc" }
+    assert only_key.is_complete()
+    let only_url = Config { url: "http://127.0.0.1:8765" }
+    assert !only_url.is_complete()
+}
+
+test "config_path_for puts the file next to the executable" {
+    assert config_path_for("/opt/nokk/nokk-bacheche") == "/opt/nokk/nokk-bacheche.json"
+    assert config_path_for("nokk-bacheche") == "nokk-bacheche.json"
+}
+
+test "save and load round trip through the file system" {
+    provide { std.sys.MemFs } {
+        let cfg = Config { url: "http://127.0.0.1:8765", api_key: "nokk_segreta", member: "Franz" }
+        save("nokk-bacheche.json", cfg)?
+        let back = load("nokk-bacheche.json")
+        assert back == cfg
+        let text = std.sys.Fs.read_text("nokk-bacheche.json")?
+        assert text.contains("\"api_key\"")
+        assert text.contains("nokk_segreta")
+    }
+}
+
+test "load falls back to defaults when the file is missing or broken" {
+    provide { std.sys.MemFs } {
+        assert load("assente.json") == Config {}
+        std.sys.write_text("rotto.json", "{ questo non è json")?
+        assert load("rotto.json") == Config {}
+        std.sys.write_text("vuoto.json", "   ")?
+        assert load("vuoto.json") == Config {}
+    }
+}
+
+test "load accepts a partial file and cleans it" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("parziale.json", r#"{"url":"http://10.0.0.5:8765///","api_key":"  nokk_x  "}"#)?
+        let cfg = load("parziale.json")
+        assert cfg.url == "http://10.0.0.5:8765"
+        assert cfg.api_key == "nokk_x"
+        assert cfg.member == ""
+    }
+}

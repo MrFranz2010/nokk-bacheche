@@ -1,0 +1,82 @@
+namespace nokkdesk
+
+priv fn t_list(id: str, name: str, position: i64) -> BoardList {
+    BoardList { id: id.clone(), name: name.clone(), position }
+}
+
+priv fn t_card(id: str, list_id: str, title: str, position: i64, done: bool) -> Card {
+    Card { id: id.clone(), list_id: list_id.clone(), title: title.clone(), position, done }
+}
+
+test "lists_sorted orders by position without touching the original" {
+    let lists: Vec<BoardList> = [t_list("l2", "Fatte", 2), t_list("l0", "Idee", 0), t_list("l1", "Da fare", 1)]
+    let sorted = lists_sorted(lists)
+    assert sorted[0u64].id == "l0"
+    assert sorted[1u64].id == "l1"
+    assert sorted[2u64].id == "l2"
+    assert lists[0u64].id == "l2"
+}
+
+test "cards_in_list keeps one list, ordered by position" {
+    let cards: Vec<Card> = [
+        t_card("c3", "l1", "Terza", 2, false),
+        t_card("c9", "l2", "Altra lista", 0, false),
+        t_card("c1", "l1", "Prima", 0, false),
+        t_card("c2", "l1", "Seconda", 1, true),
+    ]
+    let mine = cards_in_list(cards, "l1")
+    assert mine.len() == 3u64
+    assert mine[0u64].id == "c1"
+    assert mine[1u64].id == "c2"
+    assert mine[2u64].id == "c3"
+    assert cards_in_list(cards, "vuota").is_empty()
+}
+
+test "other_lists drops the current list" {
+    let lists: Vec<BoardList> = [t_list("l1", "Da fare", 0), t_list("l2", "Fatte", 1)]
+    let others = other_lists(lists, "l1")
+    assert others.len() == 1u64
+    assert others[0u64].id == "l2"
+}
+
+test "short cuts on a UTF-8 boundary and adds an ellipsis" {
+    assert short("ciao", 10u64) == "ciao"
+    assert short("comprare il pane", 8u64) == "comprare…"
+    let cut = short("città", 4u64)
+    assert cut == "ci…" || cut == "citt…"
+    assert head("2026-12-29T10:00:00", 10u64) == "2026-12-29"
+    assert head("ciao", 10u64) == "ciao"
+}
+
+test "view_title gives Italian names" {
+    assert view_title("todo") == "Da fare"
+    assert view_title("today") == "Oggi"
+    assert view_title("overdue") == "In ritardo"
+    assert view_title("altro") == "altro"
+}
+
+test "meta_line joins label, due date, assignee and list name" {
+    let plain = t_card("c1", "l1", "Pane", 0, false)
+    assert meta_line(plain, false) == ""
+
+    let full = Card {
+        id: "c2"
+        list_id: "l1"
+        title: "Latte"
+        label: .Some("Spesa")
+        due: .Some("2026-12-29T10:00:00")
+        assignee: .Some("Franz")
+        list_name: .Some("Da fare")
+    }
+    assert meta_line(full, true) == "Da fare · Spesa · scadenza 2026-12-29 · @Franz"
+    assert meta_line(full, false) == "Spesa · scadenza 2026-12-29 · @Franz"
+}
+
+test "done_of finds a card in the board and in the my-cards lists" {
+    let s = new_state(Config {})
+    s.cards.push(t_card("c1", "l1", "A", 0, true))
+    s.my_overdue.push(t_card("c7", "l2", "B", 0, false))
+    assert done_of(s, "c1") == .Some(true)
+    assert done_of(s, "c7") == .Some(false)
+    assert done_of(s, "assente") == .None
+}

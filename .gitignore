@@ -1,0 +1,12 @@
+# eseguibili e file prodotti dalla compilazione
+*.exe
+*.pdb
+*.obj
+*.lib
+*.exp
+*.ilk
+nokk-bacheche
+target/
+
+# configurazione locale (contiene la chiave API in chiaro)
+nokk-bacheche.json

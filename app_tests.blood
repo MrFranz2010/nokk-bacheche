@@ -1,0 +1,186 @@
+namespace nokkdesk
+
+priv const F_BOARDS: str = r#"{"boards":[{"id":"b1","name":"Casa","creator":"Franz"}]}"#
+
+priv const F_BOARD: str = r##"{"board":{"id":"b1","name":"Casa","creator":"Franz","members":[{"id":"m1","name":"Franz","role":"admin"}],"lists":[{"id":"l2","name":"Fatte","position":1},{"id":"l1","name":"Da fare","position":0}],"cards":[{"id":"c1","list_id":"l1","title":"Comprare il pane","description":"","position":0,"label":null,"color":null,"due":null,"assignee":"Franz","done":false,"checklist":[],"comments":[],"attachments":[]},{"id":"c2","list_id":"l1","title":"Latte","description":"","position":1,"label":null,"color":null,"due":null,"assignee":null,"done":true,"checklist":[],"comments":[],"attachments":[]}]}}"##
+
+priv const F_CREATED: str = r#"{"message":"Card creata.","card":{"id":"c9","list_id":"l1","title":"Pane","description":"","position":2,"label":null,"color":null,"due":null,"assignee":null,"done":false}}"#
+
+priv const F_DONE: str = r#"{"message":"Card aggiornata.","card":{"id":"c1","list_id":"l1","title":"Comprare il pane","description":"","position":0,"label":null,"color":null,"due":null,"assignee":"Franz","done":true}}"#
+
+priv const F_MOVED: str = r#"{"message":"Card spostata.","card":{"id":"c1","list_id":"l2","title":"Comprare il pane","description":"","position":0,"label":null,"color":null,"due":null,"assignee":"Franz","done":false}}"#
+
+priv fn t_config() -> Config {
+    Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "Franz" }
+}
+
+priv fn stub_routes() needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.on_get("/api/v1/boards", 200, F_BOARDS)
+    http.ClientStubCtrl.on_get("/api/v1/boards/b1", 200, F_BOARD)
+    http.ClientStubCtrl.on_post("/api/v1/lists/l1/cards", 200, F_CREATED)
+    http.ClientStubCtrl.on_patch("/api/v1/cards/c1", 200, F_DONE)
+    http.ClientStubCtrl.on_post("/api/v1/cards/c1/move", 200, F_MOVED)
+}
+
+priv fn request_with(method: http.Method, url: str) -> Option<http.ClientRequest> needs { http.ClientStubCtrl } {
+    let seen = http.ClientStubCtrl.requests()
+    for r in seen {
+        if r.method == method && r.url == url { return .Some(r.clone()) }
+    }
+    .None
+}
+
+test "board flow: refresh, create, complete, move, my cards, server error" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test } {
+        stub_routes()
+        let s = new_state(t_config())
+
+        // Caricamento iniziale: elenco bacheche e apertura automatica della prima.
+        handle(mut s, Msg.Refresh, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.boards.len() == 1u64
+        assert s.board_id == "b1"
+        assert s.board_name == "Casa"
+        assert s.lists.len() == 2u64
+        assert s.lists[0u64].id == "l1"
+        assert s.lists[1u64].id == "l2"
+        assert s.cards.len() == 2u64
+
+        // Creazione card nella lista "l1".
+        handle(mut s, Msg.SetDraft { list_id: "l1", text: "Pane" }, mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.AddCard("l1"), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("aggiunta")
+        assert (s.drafts.lookup("l1") ?? "") == ""
+        let .Some(post) = request_with(http.Method.Post, "http://127.0.0.1:8765/api/v1/lists/l1/cards") else { assert false; return }
+        assert post.body == http.ClientBody.Json { data: "{\"title\":\"Pane\"}" }
+
+        // Card vuota: errore chiaro, nessuna chiamata.
+        handle(mut s, Msg.SetDraft { list_id: "l1", text: "   " }, mut ui.Cmds.new<Msg>())
+        let before = http.ClientStubCtrl.requests().len()
+        handle(mut s, Msg.AddCard("l1"), mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("titolo")
+        assert http.ClientStubCtrl.requests().len() == before
+
+        // Spunta la card c1 (da fare -> fatta).
+        handle(mut s, Msg.ToggleCard("c1"), mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        let .Some(patch) = request_with(http.Method.Patch, "http://127.0.0.1:8765/api/v1/cards/c1") else { assert false; return }
+        assert patch.body == http.ClientBody.Json { data: "{\"done\":true}" }
+
+        // Sposta la card c1 nella lista "l2" (Fatte).
+        handle(mut s, Msg.SelectCard("c1"), mut ui.Cmds.new<Msg>())
+        assert s.selected_card == "c1"
+        handle(mut s, Msg.MoveCard { card_id: "c1", list_id: "l2" }, mut ui.Cmds.new<Msg>())
+        assert !s.status_error
+        assert s.status.contains("Fatte")
+        assert s.selected_card == ""
+        let .Some(mv) = request_with(http.Method.Post, "http://127.0.0.1:8765/api/v1/cards/c1/move") else { assert false; return }
+        assert mv.body == http.ClientBody.Json { data: "{\"list_id\":\"l2\"}" }
+
+        // Vista "Le mie card": tre viste del server.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on(http.Method.Get, .Target { target: "/api/v1/boards/b1/my-cards?member=Franz&view=todo" }, 200, r#"{"cards":[{"id":"c1","list_id":"l1","title":"Comprare il pane","description":"","position":0,"label":null,"color":null,"due":null,"assignee":"Franz","done":false,"list_name":"Da fare"}],"view":"todo","member":"Franz"}"#)
+        http.ClientStubCtrl.on(http.Method.Get, .Target { target: "/api/v1/boards/b1/my-cards?member=Franz&view=today" }, 200, r#"{"cards":[{"id":"c3","list_id":"l1","title":"Latte","description":"","position":1,"label":null,"color":null,"due":"2026-12-29","assignee":"Franz","done":false,"list_name":"Da fare"}],"view":"today","member":"Franz"}"#)
+        http.ClientStubCtrl.on(http.Method.Get, .Target { target: "/api/v1/boards/b1/my-cards?member=Franz&view=overdue" }, 200, r#"{"cards":[{"id":"c4","list_id":"l2","title":"Bolletta","description":"","position":0,"label":null,"color":null,"due":"2026-12-01","assignee":"Franz","done":false,"list_name":"Fatte"}],"view":"overdue","member":"Franz"}"#)
+        handle(mut s, Msg.ShowMyCards, mut ui.Cmds.new<Msg>())
+        assert s.screen is .MyCards
+        assert !s.status_error
+        assert s.my_todo.len() == 1u64
+        assert s.my_today.len() == 1u64
+        assert s.my_overdue.len() == 1u64
+        assert s.my_overdue[0u64].id == "c4"
+        assert s.my_overdue[0u64].list_name == .Some("Fatte")
+
+        // Errore del server: messaggio chiaro, l'app resta aperta e i dati restano.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v1/boards", 500, r#"{"error":"Errore interno del server."}"#)
+        handle(mut s, Msg.Refresh, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("Errore interno del server.")
+        assert s.boards.len() == 1u64
+        assert s.board_id == "b1"
+        assert s.lists.len() == 2u64
+    }
+}
+
+test "server down: the app shows an Italian error and keeps the loaded board" {
+    let down = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Err {
+        kind: http.RequestError.Connect { detail: "connessione rifiutata" },
+    })
+    provide { http.Client.Stub(move down), std.sys.MemFs, std.sys.Env.Test } {
+        let s = new_state(t_config())
+        handle(mut s, Msg.Refresh, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("non raggiungibile")
+        assert s.boards.is_empty()
+        // L'app risponde ancora ai messaggi successivi.
+        handle(mut s, Msg.OpenSettings, mut ui.Cmds.new<Msg>())
+        assert s.settings_open
+    }
+}
+
+test "my cards without a member name explains what to do" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test } {
+        let cfg = Config { url: "http://127.0.0.1:8765", api_key: "nokk_test", member: "" }
+        let s = new_state(cfg)
+        s.board_id = "b1"
+        s.screen = Screen.MyCards
+        handle(mut s, Msg.Refresh, mut ui.Cmds.new<Msg>())
+        // Refresh fallisce perché manca la rotta; la vista "Le mie card" deve comunque spiegare.
+        http.ClientStubCtrl.clear_routes()
+        handle(mut s, Msg.ShowMyCards, mut ui.Cmds.new<Msg>())
+        assert s.status_error
+        assert s.status.contains("nome")
+    }
+}
+
+test "settings: first start opens the dialog, save writes the file and reloads boards" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test } {
+        stub_routes()
+        let first = start()
+        assert first.settings_open
+        assert first.status_error
+        assert first.boards.is_empty()
+
+        handle(mut first, Msg.SettingsUrl("http://127.0.0.1:8765/"), mut ui.Cmds.new<Msg>())
+        handle(mut first, Msg.SettingsKey("  nokk_test  "), mut ui.Cmds.new<Msg>())
+        handle(mut first, Msg.SettingsMember(" Franz "), mut ui.Cmds.new<Msg>())
+        handle(mut first, Msg.SaveSettings, mut ui.Cmds.new<Msg>())
+        assert !first.settings_open
+        assert !first.status_error
+        assert first.boards.len() == 1u64
+        assert first.board_id == "b1"
+
+        let saved = load("nokk-bacheche.json")
+        assert saved.url == "http://127.0.0.1:8765"
+        assert saved.api_key == "nokk_test"
+        assert saved.member == "Franz"
+
+        // Secondo avvio: legge il file e non riapre le impostazioni.
+        let second = start()
+        assert !second.settings_open
+        assert second.config.url == "http://127.0.0.1:8765"
+        assert second.config.api_key == "nokk_test"
+        assert second.config.member == "Franz"
+        assert second.boards.len() == 1u64
+        assert second.board_id == "b1"
+    }
+}
+
+test "open and close settings does not lose the typed values until saved" {
+    provide { http.Client.Stub(.empty()), std.sys.MemFs, std.sys.Env.Test } {
+        stub_routes()
+        let s = new_state(t_config())
+        handle(mut s, Msg.OpenSettings, mut ui.Cmds.new<Msg>())
+        assert s.settings_open
+        assert s.settings_url == "http://127.0.0.1:8765"
+        assert s.settings_key == "nokk_test"
+        handle(mut s, Msg.SettingsKey("nokk_altra"), mut ui.Cmds.new<Msg>())
+        handle(mut s, Msg.CloseSettings, mut ui.Cmds.new<Msg>())
+        assert !s.settings_open
+        assert s.config.api_key == "nokk_test"
+        assert load("nokk-bacheche.json") == Config { url: "http://127.0.0.1:8765", api_key: "", member: "" }
+    }
+}

@@ -1,0 +1,132 @@
+/// Piccole funzioni pure per mostrare le bacheche: ordinamento, raggruppamento, testi.
+namespace nokkdesk
+
+/// Riporta i primi `max_bytes` byte di `s` senza spezzare un carattere UTF-8.
+pub fn head(s: str, max_bytes: u64) -> str {
+    let b: [u8] = s
+    if b.len() <= max_bytes { return s.clone() }
+    let cut = s.floor_char_boundary(max_bytes)
+    std.text.from_utf8_slice(b[0u64..cut]) catch { _ => s.clone() }
+}
+
+/// Come `head`, ma aggiunge "…" quando il testo è stato accorciato.
+pub fn short(s: str, max_bytes: u64) -> str {
+    let b: [u8] = s
+    if b.len() <= max_bytes { return s.clone() }
+    let cut = s.floor_char_boundary(max_bytes)
+    let head_text: str = std.text.from_utf8_slice(b[0u64..cut]) catch { _ => return s.clone() }
+    "$head_text…"
+}
+
+/// Copia di `lists` ordinata per `position` crescente (insertion sort, le liste sono poche).
+pub fn lists_sorted(lists: Vec<BoardList>) -> Vec<BoardList> {
+    let out: Vec<BoardList> = Vec.with_capacity<BoardList>(lists.len())
+    for l in lists {
+        out.push(l.clone())
+    }
+    for i in 1u64..out.len() {
+        let key = out[i].clone()
+        let j = i
+        loop {
+            if j == 0u64 { break }
+            if out[j - 1u64].position <= key.position { break }
+            let prev = out[j - 1u64].clone()
+            out[j] = prev
+            j -= 1u64
+        }
+        out[j] = key
+    }
+    out
+}
+
+/// Copia di `cards` che stanno nella lista `list_id`, ordinata per `position` crescente.
+pub fn cards_in_list(cards: Vec<Card>, list_id: str) -> Vec<Card> {
+    let out: Vec<Card> = Vec.with_capacity<Card>(cards.len())
+    for c in cards {
+        if c.list_id == list_id { out.push(c.clone()) }
+    }
+    for i in 1u64..out.len() {
+        let key = out[i].clone()
+        let j = i
+        loop {
+            if j == 0u64 { break }
+            if out[j - 1u64].position <= key.position { break }
+            let prev = out[j - 1u64].clone()
+            out[j] = prev
+            j -= 1u64
+        }
+        out[j] = key
+    }
+    out
+}
+
+/// Le liste della bacheca tranne quella indicata (destinazioni per lo spostamento).
+pub fn other_lists(lists: Vec<BoardList>, current_list_id: str) -> Vec<BoardList> {
+    let out: Vec<BoardList> = Vec.with_capacity<BoardList>(lists.len())
+    for l in lists {
+        if l.id != current_list_id { out.push(l.clone()) }
+    }
+    out
+}
+
+/// Nome leggibile di una vista di "Le mie card".
+pub fn view_title(view: str) -> str {
+    match view {
+        "todo" => "Da fare"
+        "today" => "Oggi"
+        "overdue" => "In ritardo"
+        _ => view.clone()
+    }
+}
+
+/// Riga di dettagli sotto il titolo: etichetta, scadenza, assegnatario e (se richiesto) lista.
+pub fn meta_line(c: Card, show_list: bool) -> str {
+    let out: str = ""
+    let first = true
+    if show_list {
+        if c.list_name is .Some(name) {
+            out.push(name)
+            first = false
+        }
+    }
+    if c.label is .Some(label) {
+        if label != "" {
+            if !first { out.push(" · ") }
+            out.push(label)
+            first = false
+        }
+    }
+    if c.due is .Some(due) {
+        if due != "" {
+            if !first { out.push(" · ") }
+            out.push("scadenza ")
+            out.push(head(due, 10u64))
+            first = false
+        }
+    }
+    if c.assignee is .Some(who) {
+        if who != "" {
+            if !first { out.push(" · ") }
+            out.push("@")
+            out.push(who)
+        }
+    }
+    out
+}
+
+/// Primo stato "fatta" trovato per `card_id` tra le card della bacheca e quelle di "Le mie card".
+pub fn done_of(s: AppState, card_id: str) -> Option<bool> {
+    for c in s.cards {
+        if c.id == card_id { return .Some(c.done) }
+    }
+    for c in s.my_todo {
+        if c.id == card_id { return .Some(c.done) }
+    }
+    for c in s.my_today {
+        if c.id == card_id { return .Some(c.done) }
+    }
+    for c in s.my_overdue {
+        if c.id == card_id { return .Some(c.done) }
+    }
+    .None
+}

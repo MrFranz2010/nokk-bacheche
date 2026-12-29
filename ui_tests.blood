@@ -1,0 +1,113 @@
+namespace nokkdesk
+
+priv fn sample_state() -> AppState {
+    let cfg = Config { url: "http://127.0.0.1:8765", api_key: "nokk_x", member: "Franz" }
+    let s = new_state(cfg)
+    s.boards.push(BoardSummary { id: "b1", name: "Casa", creator: "Franz" })
+    s.board_id = "b1"
+    s.board_name = "Casa"
+    s.lists.push(BoardList { id: "l1", name: "Da fare", position: 0 })
+    s.lists.push(BoardList { id: "l2", name: "Fatte", position: 1 })
+    s.cards.push(Card { id: "c1", list_id: "l1", title: "Comprare il pane", position: 0, label: .Some("Spesa"), due: .Some("2026-12-29"), assignee: .Some("Franz") })
+    s.cards.push(Card { id: "c2", list_id: "l1", title: "Latte", position: 1, done: true })
+    s
+}
+
+priv fn root() -> ui.Id {
+    ui.key("root")
+}
+
+test "main window renders top bar, sidebar and board columns" {
+    let s = sample_state()
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+
+    let main = root().child("main")
+    let .Some(nav_rect) = scene.rect_of(main.child("topbar").child("nav-my")) else { assert false; return }
+    assert nav_rect.w > 20.0 && nav_rect.h > 10.0
+
+    let .Some(sidebar_rect) = scene.rect_of(main.child("workspace").child("sidebar")) else { assert false; return }
+    assert std.f32.abs(sidebar_rect.w - 220.0) < 0.5
+
+    let .Some(boards_btn) = scene.rect_of(main.child("workspace").child("sidebar").child("board-b1")) else { assert false; return }
+    assert boards_btn.w > 100.0
+
+    let content = main.child("workspace").child("content")
+    let .Some(board_name) = scene.rect_of(content.child("board-head").child("board-name")) else { assert false; return }
+    assert board_name.w > 10.0
+
+    let columns = content.child("columns")
+    let .Some(col0) = scene.rect_of(columns.index(0)) else { assert false; return }
+    let .Some(col1) = scene.rect_of(columns.index(1)) else { assert false; return }
+    assert col0.w > 150.0 && col1.w > 150.0
+    assert std.f32.abs(col0.h - col1.h) < 0.5
+
+    let .Some(status_rect) = scene.rect_of(main.child("statusbar")) else { assert false; return }
+    assert status_rect.h > 10.0
+}
+
+test "the selected card shows the move buttons for the other lists" {
+    let s = sample_state()
+    s.selected_card = "c1"
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let col0 = root().child("main").child("workspace").child("content").child("columns").index(0)
+    let cards = col0.child("cards")
+    // The scroll container holds the card column; find the "to-l2" target inside the tree.
+    let target = cards.child("card-c1").child("targets").child("to-l2")
+    let .Some(rect) = scene.rect_of(target) else { assert false; return }
+    assert rect.w > 40.0 && rect.h > 10.0
+}
+
+test "my cards view renders the three columns" {
+    let s = sample_state()
+    s.screen = Screen.MyCards
+    s.my_todo.push(Card { id: "c1", list_id: "l1", title: "Comprare il pane", list_name: .Some("Da fare") })
+    s.my_overdue.push(Card { id: "c4", list_id: "l2", title: "Bolletta", due: .Some("2026-12-01"), list_name: .Some("Fatte") })
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let content = root().child("main").child("workspace").child("content")
+    let .Some(head) = scene.rect_of(content.child("my-head").child("my-name")) else { assert false; return }
+    assert head.w > 50.0
+    let cols = content.child("my-columns")
+    let .Some(c0) = scene.rect_of(cols.index(0)) else { assert false; return }
+    let .Some(c1) = scene.rect_of(cols.index(1)) else { assert false; return }
+    let .Some(c2) = scene.rect_of(cols.index(2)) else { assert false; return }
+    assert c0.w > 150.0 && c1.w > 150.0 && c2.w > 150.0
+}
+
+test "settings dialog renders fields and save button over the window" {
+    let s = sample_state()
+    s.settings_open = true
+    s.settings_url = "http://127.0.0.1:8765"
+    s.settings_key = "nokk_x"
+    s.settings_member = "Franz"
+    let scene = ui.Scene.open<Msg>(1024, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let panel = root().child("settings-layer").child("settings-panel")
+    let .Some(panel_rect) = scene.rect_of(panel) else { assert false; return }
+    assert std.f32.abs(panel_rect.w - 520.0) < 0.5
+    let .Some(save_rect) = scene.rect_of(panel.child("actions").child("save")) else { assert false; return }
+    assert save_rect.w > 20.0 && save_rect.h > 10.0
+    let .Some(url_rect) = scene.rect_of(panel.child("url")) else { assert false; return }
+    assert url_rect.w > 200.0
+}
+
+test "an empty workspace shows the hint and still renders" {
+    let s = new_state(Config {})
+    let scene = ui.Scene.open<Msg>(256, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let content = root().child("main").child("workspace").child("content")
+    let .Some(hint_rect) = scene.rect_of(content.child("hint")) else { assert false; return }
+    assert hint_rect.w > 100.0
+}
